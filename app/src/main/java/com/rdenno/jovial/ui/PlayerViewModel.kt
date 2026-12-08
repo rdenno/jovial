@@ -32,6 +32,8 @@ private const val KEY_CHAT_SIDE = "layout_chat_side"
 private const val KEY_CHAT_WIDTH = "layout_chat_width"
 private const val KEY_OVERLAY_OPACITY = "layout_overlay_opacity"
 private const val KEY_FONT_SIZE = "layout_font_size"
+private const val KEY_IGNORE_AUDIO_FOCUS = "player_ignore_audio_focus"
+private const val KEY_PLAYER_VOLUME = "player_volume"
 
 enum class ChatDisplayMode {
     HIDDEN,
@@ -50,7 +52,9 @@ data class PlayerLayoutConfig(
     val chatWidthFraction: Float = 0.28f, // 18% to 45% of screen width
     val overlayOpacity: Float = 0.55f,    // Background alpha in Overlay mode
     val fontSizeSp: Float = 13f,
-    val useRenderedChatVideo: Boolean = false
+    val useRenderedChatVideo: Boolean = false,
+    val ignoreAudioFocus: Boolean = true,
+    val playerVolume: Float = 1f
 )
 
 data class EmoteCatalog(
@@ -125,7 +129,9 @@ class PlayerViewModel : ViewModel() {
                 ?: defaults.chatSide,
             chatWidthFraction = prefs.getFloat(KEY_CHAT_WIDTH, defaults.chatWidthFraction),
             overlayOpacity = prefs.getFloat(KEY_OVERLAY_OPACITY, defaults.overlayOpacity),
-            fontSizeSp = prefs.getFloat(KEY_FONT_SIZE, defaults.fontSizeSp)
+            fontSizeSp = prefs.getFloat(KEY_FONT_SIZE, defaults.fontSizeSp),
+            ignoreAudioFocus = prefs.getBoolean(KEY_IGNORE_AUDIO_FOCUS, defaults.ignoreAudioFocus),
+            playerVolume = prefs.getFloat(KEY_PLAYER_VOLUME, defaults.playerVolume).coerceIn(0f, 1f)
         )
     }
 
@@ -141,6 +147,8 @@ class PlayerViewModel : ViewModel() {
             .putFloat(KEY_CHAT_WIDTH, config.chatWidthFraction)
             .putFloat(KEY_OVERLAY_OPACITY, config.overlayOpacity)
             .putFloat(KEY_FONT_SIZE, config.fontSizeSp)
+            .putBoolean(KEY_IGNORE_AUDIO_FOCUS, config.ignoreAudioFocus)
+            .putFloat(KEY_PLAYER_VOLUME, config.playerVolume.coerceIn(0f, 1f))
             .apply()
     }
 

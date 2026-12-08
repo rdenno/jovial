@@ -159,17 +159,30 @@ fun GanymedePlayerScreen(
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
-            // Pause for calls / other media, and when headphones are unplugged. CallAwarePlayer
-            // still lets the user start playback during a call
-            .setAudioAttributes(MEDIA_AUDIO_ATTRIBUTES, /* handleAudioFocus = */ true)
+            // Only request audio focus when ignoreAudioFocus is off; CallAwarePlayer also skips
+            // focus during calls and updates this dynamically when toggled in settings
+            .setAudioAttributes(MEDIA_AUDIO_ATTRIBUTES, /* handleAudioFocus = */ !config.ignoreAudioFocus)
             .setHandleAudioBecomingNoisy(true)
             // Keep the CPU and Wi-Fi awake so playback continues with the screen off
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+            .apply {
+                volume = config.playerVolume.coerceIn(0f, 1f)
+            }
     }
 
-    // Playback is started through this wrapper so it also works during a call
-    val player = remember(exoPlayer) { CallAwarePlayer(exoPlayer, context) }
+    // Playback is started through this wrapper so audio focus can be bypassed (background mix or calls)
+    val player = remember(exoPlayer) {
+        CallAwarePlayer(exoPlayer, context, initialIgnoreAudioFocus = config.ignoreAudioFocus)
+    }
+
+    LaunchedEffect(player, config.ignoreAudioFocus) {
+        player.setIgnoreAudioFocus(config.ignoreAudioFocus)
+    }
+
+    LaunchedEffect(exoPlayer, config.playerVolume) {
+        exoPlayer.volume = config.playerVolume.coerceIn(0f, 1f)
+    }
 
     // Release the player when leaving the screen
     DisposableEffect(Unit) {
@@ -1006,6 +1019,40 @@ fun LayoutCustomizationCard(
                         valueRange = 0.1f..0.9f
                     )
                 }
+            }
+
+            // Independent in-app volume multiplier (balances Jovial relative to other apps)
+            Text(
+                "Player Volume: ${(config.playerVolume * 100).toInt()}%",
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.LightGray
+            )
+            Slider(
+                value = config.playerVolume,
+                onValueChange = { v -> onUpdate { it.copy(playerVolume = v.coerceIn(0f, 1f)) } },
+                valueRange = 0f..1f
+            )
+
+            // Disable audio focus handling so playback mixes with other apps in the background
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Ignore Audio Focus", color = Color.White, fontSize = 14.sp)
+                    Text(
+                        "Mix with other apps in background (works with TAKE_AUDIO_FOCUS disabled)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.LightGray
+                    )
+                }
+                Switch(
+                    checked = config.ignoreAudioFocus,
+                    onCheckedChange = { ignore ->
+                        onUpdate { it.copy(ignoreAudioFocus = ignore) }
+                    }
+                )
             }
 
             // Optional switch for Ganymede's pre-rendered chat MP4

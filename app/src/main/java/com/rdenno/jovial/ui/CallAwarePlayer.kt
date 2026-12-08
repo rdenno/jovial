@@ -14,21 +14,31 @@ val MEDIA_AUDIO_ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
     .build()
 
 /**
- * Lets the user play a video during a phone / VoIP call (e.g. WhatsApp), mixed with the call
- * audio, like YouTube does.
+ * Controls ExoPlayer's audio focus handling so playback can mix with other audio sources.
  *
- * The player normally handles audio focus, so other media apps pause it and it pauses them. A call
- * holds audio focus for its whole duration, so ExoPlayer would refuse every play request. When
- * playback is requested during a call, audio focus handling is turned off so the video plays
- * anyway; the next play request outside a call turns it back on.
+ * When [ignoreAudioFocus] is enabled, ExoPlayer never requests audio focus—letting playback run
+ * in the background alongside other apps (and work even when AppOps TAKE_AUDIO_FOCUS is ignored).
+ * When disabled, the player handles audio focus normally except during a phone / VoIP call
+ * (e.g. WhatsApp), where focus handling is temporarily turned off so the video plays anyway.
  *
  * Everything that starts playback (the on-screen controls, the notification, the PiP window's
  * play button) should go through this player rather than the ExoPlayer directly.
  */
 @UnstableApi
-class CallAwarePlayer(private val player: ExoPlayer, context: Context) : ForwardingPlayer(player) {
+class CallAwarePlayer(
+    private val player: ExoPlayer,
+    context: Context,
+    initialIgnoreAudioFocus: Boolean = true
+) : ForwardingPlayer(player) {
     private val audioManager = context.applicationContext.getSystemService(AudioManager::class.java)
-    private var handlingAudioFocus = true
+    private var ignoreAudioFocus = initialIgnoreAudioFocus
+    private var handlingAudioFocus = !initialIgnoreAudioFocus
+
+    fun setIgnoreAudioFocus(ignore: Boolean) {
+        if (ignore == ignoreAudioFocus) return
+        ignoreAudioFocus = ignore
+        updateAudioFocusHandling()
+    }
 
     override fun play() {
         updateAudioFocusHandling()
@@ -41,7 +51,7 @@ class CallAwarePlayer(private val player: ExoPlayer, context: Context) : Forward
     }
 
     private fun updateAudioFocusHandling() {
-        val handle = !isInCall()
+        val handle = !ignoreAudioFocus && !isInCall()
         if (handle == handlingAudioFocus) return
         handlingAudioFocus = handle
         player.setAudioAttributes(MEDIA_AUDIO_ATTRIBUTES, /* handleAudioFocus = */ handle)
