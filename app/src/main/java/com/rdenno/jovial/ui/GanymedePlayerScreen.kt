@@ -19,8 +19,11 @@ import androidx.annotation.OptIn
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -33,6 +36,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.SpeakerNotesOff
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.SwapVert
@@ -453,7 +457,8 @@ fun GanymedePlayerScreen(
         // In portrait, chat always goes above / below the video instead of beside it
         val isPortrait = maxHeight > maxWidth
         val maxVideoHeight = maxHeight * 0.6f
-        val chatFirst = config.chatSide == ChatSide.LEFT
+        // Portrait and landscape remember their own chat position
+        val chatFirst = config.chatSide(isPortrait) == ChatSide.LEFT
 
         // Vertical swipe on the player: up in portrait enters fullscreen, down in landscape leaves it.
         // The player follows the finger; past half the threshold the orientation flips on release.
@@ -502,7 +507,8 @@ fun GanymedePlayerScreen(
                 IconButton(
                     onClick = {
                         viewModel.updateLayout {
-                            it.copy(chatSide = if (it.chatSide == ChatSide.LEFT) ChatSide.RIGHT else ChatSide.LEFT)
+                            val flipped = if (it.chatSide(isPortrait) == ChatSide.LEFT) ChatSide.RIGHT else ChatSide.LEFT
+                            it.withChatSide(isPortrait, flipped)
                         }
                     }
                 ) {
@@ -786,28 +792,72 @@ fun ChatPane(
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
+    // Follow new messages until the user drags the chat; dragging back to the bottom, or the
+    // resume button, follows again
+    var autoScroll by remember { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) autoScroll = false
+        }
+    }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling && !autoScroll && !listState.canScrollForward) autoScroll = true
+        }
+    }
 
     // Auto-scroll to bottom when new messages arrive.
     // Tracking by the last message's ID ensures continuous scrolling even after reaching the 150-message buffer limit.
     val lastMessageId = remember(messages) { messages.lastOrNull()?.id }
-    LaunchedEffect(lastMessageId) {
-        if (messages.isNotEmpty()) {
+    LaunchedEffect(lastMessageId, autoScroll) {
+        if (autoScroll && messages.isNotEmpty()) {
             listState.scrollToItem(messages.size - 1)
         }
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        items(messages, key = { it.id }) { comment ->
-            ChatCommentRow(
-                comment = comment,
-                emoteCatalog = emoteCatalog,
-                emoteImageLoader = emoteImageLoader,
-                fontSizeSp = fontSizeSp
-            )
+    Box(modifier = modifier) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            items(messages, key = { it.id }) { comment ->
+                ChatCommentRow(
+                    comment = comment,
+                    emoteCatalog = emoteCatalog,
+                    emoteImageLoader = emoteImageLoader,
+                    fontSizeSp = fontSizeSp
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = !autoScroll,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)
+        ) {
+            Button(
+                onClick = {
+                    autoScroll = true
+                    scope.launch {
+                        if (messages.isNotEmpty()) listState.scrollToItem(messages.size - 1)
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF9146FF)),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("Resume auto-scroll", color = Color.White, fontSize = 13.sp)
+            }
         }
     }
 }
@@ -965,8 +1015,8 @@ fun LayoutCustomizationCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ChatSide.entries.forEach { side ->
                         FilterChip(
-                            selected = config.chatSide == side,
-                            onClick = { onUpdate { it.copy(chatSide = side) } },
+                            selected = config.chatSide(isPortrait) == side,
+                            onClick = { onUpdate { it.withChatSide(isPortrait, side) } },
                             label = {
                                 Text(
                                     when {

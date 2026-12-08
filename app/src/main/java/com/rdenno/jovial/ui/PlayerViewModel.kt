@@ -28,7 +28,8 @@ private const val CHAT_PREFETCH_MARGIN_SECONDS = 15.0
 private const val MAX_VISIBLE_CHAT = 150
 
 private const val KEY_DISPLAY_MODE = "layout_display_mode"
-private const val KEY_CHAT_SIDE = "layout_chat_side"
+private const val KEY_CHAT_SIDE = "layout_chat_side" // landscape
+private const val KEY_PORTRAIT_CHAT_SIDE = "layout_portrait_chat_side"
 private const val KEY_CHAT_WIDTH = "layout_chat_width"
 private const val KEY_OVERLAY_OPACITY = "layout_overlay_opacity"
 private const val KEY_FONT_SIZE = "layout_font_size"
@@ -48,14 +49,20 @@ enum class ChatSide {
 
 data class PlayerLayoutConfig(
     val displayMode: ChatDisplayMode = ChatDisplayMode.SIDE_BY_SIDE,
-    val chatSide: ChatSide = ChatSide.RIGHT,
+    val chatSide: ChatSide = ChatSide.RIGHT,          // Landscape: LEFT / RIGHT of the video
+    val portraitChatSide: ChatSide = ChatSide.RIGHT,  // Portrait: LEFT = above, RIGHT = below
     val chatWidthFraction: Float = 0.28f, // 18% to 45% of screen width
     val overlayOpacity: Float = 0.55f,    // Background alpha in Overlay mode
     val fontSizeSp: Float = 13f,
     val useRenderedChatVideo: Boolean = false,
     val ignoreAudioFocus: Boolean = true,
     val playerVolume: Float = 1f
-)
+) {
+    fun chatSide(isPortrait: Boolean): ChatSide = if (isPortrait) portraitChatSide else chatSide
+
+    fun withChatSide(isPortrait: Boolean, side: ChatSide): PlayerLayoutConfig =
+        if (isPortrait) copy(portraitChatSide = side) else copy(chatSide = side)
+}
 
 data class EmoteCatalog(
     val byName: Map<String, GanymedeEmote> = emptyMap(),
@@ -127,6 +134,9 @@ class PlayerViewModel : ViewModel() {
             chatSide = prefs.getString(KEY_CHAT_SIDE, null)
                 ?.let { name -> ChatSide.entries.firstOrNull { it.name == name } }
                 ?: defaults.chatSide,
+            portraitChatSide = prefs.getString(KEY_PORTRAIT_CHAT_SIDE, null)
+                ?.let { name -> ChatSide.entries.firstOrNull { it.name == name } }
+                ?: defaults.portraitChatSide,
             chatWidthFraction = prefs.getFloat(KEY_CHAT_WIDTH, defaults.chatWidthFraction),
             overlayOpacity = prefs.getFloat(KEY_OVERLAY_OPACITY, defaults.overlayOpacity),
             fontSizeSp = prefs.getFloat(KEY_FONT_SIZE, defaults.fontSizeSp),
@@ -144,6 +154,7 @@ class PlayerViewModel : ViewModel() {
         }
         editor
             .putString(KEY_CHAT_SIDE, config.chatSide.name)
+            .putString(KEY_PORTRAIT_CHAT_SIDE, config.portraitChatSide.name)
             .putFloat(KEY_CHAT_WIDTH, config.chatWidthFraction)
             .putFloat(KEY_OVERLAY_OPACITY, config.overlayOpacity)
             .putFloat(KEY_FONT_SIZE, config.fontSizeSp)
