@@ -24,6 +24,21 @@ data class SyncItem(
     val device: String? = null
 )
 
+/** What the sync server can do, from GET /v1/capabilities. */
+data class SyncCapabilities(
+    val delete: Boolean = false,
+    val media: Boolean = false
+)
+
+/** Outcome of asking the sync server to delete a video. */
+sealed class DeleteResult {
+    object Success : DeleteResult()
+    object NotConfigured : DeleteResult()
+    object NotFound : DeleteResult()
+    object AuthFailed : DeleteResult()
+    data class Error(val message: String) : DeleteResult()
+}
+
 /**
  * Minimal client for the optional jovial-server watch-progress API.
  *
@@ -115,6 +130,56 @@ class SyncApi(baseUrl: String, private val token: String) {
             }
         }
         return result == true
+    }
+
+    /** What the server supports, or null if it couldn't be fetched (old server, offline). */
+    suspend fun fetchCapabilities(): SyncCapabilities? = guarded<SyncCapabilities>("capabilities") {
+        client.newCall(request("/v1/capabilities").get().build()).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                Log.w(TAG, "Sync capabilities: HTTP ${resp.code}")
+                return@use null
+            }
+            val body = resp.body?.string() ?: return@use null
+            val obj = JSONObject(body)
+            SyncCapabilities(
+                delete = obj.optBoolean("delete", false),
+                media = obj.optBoolean("media", false)
+            )
+        }
+    }
+
+    /** Asks the server to delete a Ganymede video (files and synced progress). Never throws. */
+    suspend fun deleteVod(id: String): DeleteResult = withContext(Dispatchers.IO) {
+        try {
+            val deleteClient = client.newBuilder()
+                .callTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .build()
+            val req = request("/v1/vods/ganymede/" + Uri.encode(id)).delete().build()
+            deleteClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                val errorCode = runCatching { JSONObject(body).optString("error", "") }.getOrDefault("")
+                when {
+                    resp.code == 204 || resp.isSuccessful -> DeleteResult.Success
+                    resp.code == 501 || errorCode == "delete_not_configured" -> DeleteResult.NotConfigured
+                    resp.code == 404 -> DeleteResult.NotFound
+                    errorCode == "ganymede_auth_failed" -> DeleteResult.AuthFailed
+                    resp.code == 401 -> DeleteResult.Error("Sync token rejected by the server")
+                    else -> {
+                        Log.w(TAG, "Sync delete: HTTP ${resp.code} $errorCode")
+                        DeleteResult.Error(
+                            if (errorCode.isNotBlank()) "Server error: $errorCode (HTTP ${resp.code})"
+                            else "Server error (HTTP ${resp.code})"
+                        )
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Sync delete failed: ${e.javaClass.simpleName}: ${e.message.orEmpty()}")
+            DeleteResult.Error("Could not reach the sync server (${e.message ?: e.javaClass.simpleName})")
+        }
     }
 
     private fun parseItem(obj: JSONObject?): SyncItem? {

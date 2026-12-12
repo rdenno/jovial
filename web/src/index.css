@@ -44,3 +44,16 @@ input[type="range"].jv-range {
 .jv-chat-text {
   text-shadow: 0 0 2px rgba(0, 0, 0, 0.6);
 }
+
+/* "⋮" menu button on VOD cards: always visible on touch / narrow screens, on hover for desktop. */
+@media (hover: hover) and (min-width: 48rem) {
+  .vod-menu-btn {
+    opacity: 0;
+  }
+  .group:hover .vod-menu-btn,
+  .group:focus-within .vod-menu-btn,
+  .vod-menu-btn:focus-visible,
+  .vod-menu-btn[aria-expanded="true"] {
+    opacity: 1;
+  }
+}

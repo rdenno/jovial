@@ -25,6 +25,13 @@ Stack: React 19, react-router 7, TanStack Query 5, Tailwind CSS 4, lucide-react,
   A failed sync only shows a small cloud icon; playback is never affected.
 - A 401 or a redirect to an HTML login page from `/api` or `/sync` shows a "Session expired, reload" dialog.
 
+- **Video source**: the player loads `/media/<path>` (jovial-server's media route, which serves Ganymede's
+  `/data/videos/<path>` file with a corrected MP4 duration header, so Firefox no longer shows a growing duration).
+  Production proxies `/media/` to jovial-server `/v1/media/ganymede/` and adds the token. If the video errors before
+  its metadata loads, the player switches once to the original `/data/videos/...` URL (the resume or `?t=` position is
+  kept). Thumbnails and sprites stay on `/data/`. The seek bar length is `max(video.duration, vod.duration)`, so it never
+  shows a growing bar.
+
 Keyboard: `space`/`k` play-pause, `j`/`l` seek -10/+10 s, left/right arrows seek -5/+5 s, up/down volume,
 `f` fullscreen, `c` cycle chat mode, `m` mute.
 
@@ -42,8 +49,9 @@ The dev server proxies the same paths the production proxy serves:
 | `/api`    | `http://localhost:4800`   | `JOVIAL_GANYMEDE_URL` |
 | `/data`   | same as `/api`            | `JOVIAL_GANYMEDE_URL` |
 | `/sync`   | `http://localhost:4810`, prefix stripped | `JOVIAL_SYNC_URL` |
+| `/media`  | `http://localhost:4810/v1/media/ganymede` | `JOVIAL_SYNC_URL` |
 
-`JOVIAL_DEV_TOKEN` is added as `Authorization: Bearer ...` on `/sync` requests by the dev proxy only; it is never
+`JOVIAL_DEV_TOKEN` is added as `Authorization: Bearer ...` on `/sync` and `/media` requests by the dev proxy only; it is never
 bundled into the app. If it is unset while the sync server is running, `/sync` answers 401: in dev that is logged
 as a warning and treated as "sync unavailable" instead of "session expired". If the sync server is down, the
 library and player still work, without progress.

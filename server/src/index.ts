@@ -11,9 +11,14 @@ const port = Number(process.env.PORT || 4810);
 const dbPath = process.env.DB_PATH || "./data/jovial.db";
 
 const store = openStore(dbPath);
-const app = createApp(store, token);
+const ganymedeUrl = process.env.GANYMEDE_URL?.trim();
+const ganymedeKey = process.env.GANYMEDE_API_KEY?.trim();
+const app = createApp(store, token, console.log, {
+  mediaRoot: process.env.MEDIA_ROOT || undefined,
+  ganymede: ganymedeUrl && ganymedeKey ? { url: ganymedeUrl, apiKey: ganymedeKey } : undefined,
+});
 const server = serve({ fetch: app.fetch, port }, (info) => {
-  console.log(`jovial-server listening on :${info.port} (db: ${dbPath})`);
+  console.log(`jovial-server listening on :${info.port} (db: ${dbPath}, media: ${process.env.MEDIA_ROOT || "off"}, delete: ${ganymedeUrl && ganymedeKey ? "on" : "off"})`);
 });
 
 const shutdown = () => {

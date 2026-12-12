@@ -53,6 +53,57 @@ the server returns the stored item with `"applied": false`. Otherwise it stores 
 
 Validation errors: `400 {"error":"<message>"}`.
 
+## Capabilities
+`GET /v1/capabilities` returns what this server can do, so clients can hide features:
+```json
+{"delete": true, "media": false}
+```
+- `delete`: true when both `GANYMEDE_URL` and `GANYMEDE_API_KEY` are set.
+- `media`: true when `MEDIA_ROOT` is set.
+
+## Delete video
+`DELETE /v1/vods/ganymede/{id}` deletes a Ganymede VOD **including its video, chat and thumbnail files**, then removes
+the progress item `ganymede:{id}`. The server calls Ganymede v5 `DELETE {GANYMEDE_URL}/api/v1/vod/{id}?delete_files=true`
+with `Authorization: Bearer <GANYMEDE_API_KEY>`; that key must have the **`vod:admin`** scope. Timeout 15 s.
+
+| Result | Response |
+|---|---|
+| Deleted (Ganymede answered 2xx) | `204` |
+| `{id}` is not a UUID | `400 {"error":"invalid id"}` |
+| `GANYMEDE_URL` / `GANYMEDE_API_KEY` not set | `501 {"error":"delete_not_configured"}` |
+| Ganymede has no such VOD | `404 {"error":"not_found"}` |
+| Ganymede rejected the key (401/403) | `502 {"error":"ganymede_auth_failed"}` |
+| Any other Ganymede failure, or timeout | `502 {"error":"ganymede_error","status":<http status or null>,"message":"<short text>"}` |
+
+On any non-204 result the progress item is left alone. The API key is never logged or returned. This is permanent.
+
+## Media
+`GET` / `HEAD` `/v1/media/ganymede/{path}` streams a file from the directory named by the `MEDIA_ROOT` environment
+variable (Ganymede's videos folder, mounted read-only). `{path}` is the same relative path as in Ganymede's
+`/data/videos/{path}` URLs, URL-encoded. Needs the bearer token like every `/v1` route.
+
+- `MEDIA_ROOT` unset, or the file missing or not a regular file: `404`. A path containing `..`, a backslash, NUL, an
+  absolute path, or anything resolving outside `MEDIA_ROOT` (symlinks included): `400 {"error":"invalid_path"}` or `404`.
+- Full HTTP Range support for a single range (`bytes=a-b`, `a-`, `-n`): `206` with `Content-Range`; `416` with
+  `Content-Range: bytes */size` when unsatisfiable; `200` without `Range` (a malformed or multi-range `Range` is
+  ignored). Always `Accept-Ranges: bytes`.
+- `Content-Type` by extension (`mp4`, `jpg`, `png`, `json`, ...), strong `ETag` and `Last-Modified` from size and mtime,
+  `If-Range` honoured (a mismatch sends the whole file with `200`), `Cache-Control: private, max-age=3600`.
+- Files are streamed from disk; a client that disconnects closes the file immediately.
+
+**Why the MP4 header is patched.** Ganymede records VODs as fragmented MP4
+(`-movflags +frag_keyframe+empty_moov+default_base_moof+global_sidx`). Its `moov` has `mvhd` duration 0 and no `mehd`,
+so Firefox shows a duration that grows while the file downloads (Chromium and ExoPlayer read the `sidx` index and are
+fine). For `.mp4` files the server computes the real duration (max over the top-level `sidx` boxes of
+`earliest_presentation_time + sum(subsegment_duration)`, divided by the sidx timescale; per track, the sidx whose
+`reference_ID` equals the track id), then serves a header with that duration in `mvhd`, every `tkhd`, and a new `mehd`
+box in `mvex`. The 20 bytes for `mehd` are taken from the `udta` box that follows `mvex` (replaced by `mvex` plus a
+`free` box), so the `moov` keeps its size and the total file size and every later byte, and thus every offset, are
+unchanged. The header (first 4 MB, up to the first `moof`) is read once and cached per path, size and mtime. If the
+layout is not as expected the original bytes are served, and a file whose `mvhd` already has a duration is left alone;
+the patcher can never make a request fail. Range requests that overlap the header are served from the patched copy,
+the rest from disk.
+
 ## Sources (planned, not implemented)
 `GET /v1/sources` will list configured sources (`ganymede`, `youtube:<channel>` ...) and
 `GET /v1/sources/{id}/videos` will list videos in a common shape (`key`, `title`, `channel`, `published_at`,

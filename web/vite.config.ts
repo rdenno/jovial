@@ -12,9 +12,18 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     port: 5173,
+    // Dev only: lets the Dockerised Playwright browsers reach the dev server (run vite with --host).
+    allowedHosts: ['host.docker.internal'],
     proxy: {
       '/api': { target: GANYMEDE, changeOrigin: true },
       '/data': { target: GANYMEDE, changeOrigin: true },
+      // jovial-server's media route (patched MP4 headers); the real proxy maps /media/ the same way.
+      '/media': {
+        target: SYNC,
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/media/, '/v1/media/ganymede'),
+        headers: TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {},
+      },
       '/sync': {
         target: SYNC,
         changeOrigin: true,

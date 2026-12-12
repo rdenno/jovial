@@ -2,6 +2,7 @@ package com.rdenno.jovial
 
 import android.content.Context
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -13,6 +14,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -20,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SettingsEthernet
 import androidx.compose.material3.*
@@ -97,6 +100,13 @@ fun JovialApp(viewModel: PlayerViewModel = viewModel()) {
     val isConnecting by viewModel.isConnecting.collectAsState()
     val isConnected by viewModel.isConnected.collectAsState()
     val connectionError by viewModel.connectionError.collectAsState()
+    val capabilities by viewModel.capabilities.collectAsState()
+
+    LaunchedEffect(viewModel) {
+        viewModel.messages.collect { message ->
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        }
+    }
 
     // Pull the other devices' watch progress when the app comes back to the foreground, and retry
     // any progress that couldn't be sent when it goes to the background
@@ -163,7 +173,10 @@ fun JovialApp(viewModel: PlayerViewModel = viewModel()) {
                     connectionError = connectionError,
                     onRefresh = { viewModel.fetchVods() },
                     onChangeServer = { viewModel.disconnect() },
-                    onSelectVod = { selectedVod = it }
+                    onSelectVod = { selectedVod = it },
+                    canDelete = capabilities?.delete == true,
+                    onMarkWatched = { vod, watched -> viewModel.markWatched(vod, watched) },
+                    onDeleteVod = { vod, onDone -> viewModel.deleteVod(vod, onDone) }
                 )
             }
         }
@@ -363,8 +376,75 @@ private fun VodBrowserScreen(
     connectionError: String?,
     onRefresh: () -> Unit,
     onChangeServer: () -> Unit,
-    onSelectVod: (GanymedeVod) -> Unit
+    onSelectVod: (GanymedeVod) -> Unit,
+    canDelete: Boolean,
+    onMarkWatched: (GanymedeVod, Boolean) -> Unit,
+    onDeleteVod: (GanymedeVod, (String?) -> Unit) -> Unit
 ) {
+    var vodToDelete by remember { mutableStateOf<GanymedeVod?>(null) }
+    var isDeleting by remember { mutableStateOf(false) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
+
+    vodToDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = {
+                if (!isDeleting) {
+                    vodToDelete = null
+                    deleteError = null
+                }
+            },
+            title = { Text("Delete video?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "\"${target.title}\"\n\nThis permanently deletes the video, chat and thumbnails from the server."
+                    )
+                    if (isDeleting) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    val error = deleteError
+                    if (error != null) {
+                        Text(
+                            text = error,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isDeleting,
+                    onClick = {
+                        isDeleting = true
+                        deleteError = null
+                        onDeleteVod(target) { error ->
+                            isDeleting = false
+                            if (error == null) {
+                                vodToDelete = null
+                            } else {
+                                deleteError = error
+                            }
+                        }
+                    }
+                ) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isDeleting,
+                    onClick = {
+                        vodToDelete = null
+                        deleteError = null
+                    }
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -488,6 +568,53 @@ private fun VodBrowserScreen(
                                         .fillMaxWidth()
                                         .height(135.dp)
                                 )
+
+                                var menuOpen by remember { mutableStateOf(false) }
+                                val isWatched = totalMs > 0 && progressFraction >= 0.95f
+                                Box(modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)) {
+                                    IconButton(
+                                        onClick = { menuOpen = true },
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.MoreVert,
+                                            contentDescription = "More options",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = menuOpen,
+                                        onDismissRequest = { menuOpen = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(if (isWatched) "Mark as unwatched" else "Mark as watched")
+                                            },
+                                            onClick = {
+                                                menuOpen = false
+                                                onMarkWatched(vod, !isWatched)
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = if (canDelete) "Delete video" else "Delete (needs sync server)",
+                                                    color = if (canDelete) MaterialTheme.colorScheme.error
+                                                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                                )
+                                            },
+                                            enabled = canDelete,
+                                            onClick = {
+                                                menuOpen = false
+                                                deleteError = null
+                                                vodToDelete = vod
+                                            }
+                                        )
+                                    }
+                                }
 
                                 if (vod.duration > 0) {
                                     Text(

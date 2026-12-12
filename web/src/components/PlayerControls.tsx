@@ -92,7 +92,8 @@ export function PlayerControls({
   }, [videoRef, ready])
 
   const v = () => videoRef.current
-  const duration = s.duration || fallbackDuration
+  // Never let a growing/short element duration (Firefox on unpatched MP4s) shrink the known VOD length.
+  const duration = Math.max(s.duration, fallbackDuration)
   const VolIcon = s.muted || s.volume === 0 ? VolumeX : s.volume < 0.5 ? Volume1 : Volume2
   const ChatIcon = chat.mode === 'hidden' ? MessageSquareOff : chat.mode === 'overlay' ? MessageSquare : PanelRight
 

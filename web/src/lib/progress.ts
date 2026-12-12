@@ -7,6 +7,10 @@ import { isResumable } from './format'
 
 export type SyncStatus = 'idle' | 'saving' | 'ok' | 'error'
 
+/** VODs deleted in this tab: never write progress for them again (leaving the player would recreate the row). */
+const deletedVods = new Set<string>()
+export const markDeleted = (vodId: string) => void deletedVods.add(vodId)
+
 const PUSH_INTERVAL_MS = 10_000
 const SEEK_SETTLE_MS = 1000
 const RESUME_WAIT_MS = 2000
@@ -42,7 +46,7 @@ export function useProgressSync({ vodId, videoRef, durationSec, ready, startAt }
 
   const build = useCallback((): ProgressWrite | null => {
     const v = elRef.current
-    if (!v || !resolved.current || !dirty.current) return null
+    if (deletedVods.has(vodId) || !v || !resolved.current || !dirty.current) return null
     const pos = v.currentTime
     if (!Number.isFinite(pos)) return null
     const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : durRef.current
@@ -54,7 +58,7 @@ export function useProgressSync({ vodId, videoRef, durationSec, ready, startAt }
       updated_at: Date.now(),
       device: DEVICE,
     }
-  }, [])
+  }, [vodId])
 
   const mirrorToCache = useCallback(
     (body: ProgressWrite) => {

@@ -3,6 +3,10 @@ import { cors } from "hono/cors";
 import { bodyLimit } from "hono/body-limit";
 import { timingSafeEqual, createHash } from "node:crypto";
 import type { Store, Item } from "./db.js";
+import { createMediaHandler } from "./media.js";
+import { deleteGanymedeVod, type GanymedeConfig } from "./ganymede.js";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const KEY_RE = /^[a-z0-9_-]+:[A-Za-z0-9._~-]{1,200}$/;
 const MAX_BODY = 4096;
@@ -15,7 +19,12 @@ function tokenMatches(given: string, expected: string): boolean {
 
 const isInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v);
 
-export function createApp(store: Store, token: string, log: (line: string) => void = console.log) {
+export function createApp(
+  store: Store,
+  token: string,
+  log: (line: string) => void = console.log,
+  opts: { mediaRoot?: string; ganymede?: GanymedeConfig } = {},
+) {
   const app = new Hono();
 
   app.use("*", async (c, next) => {
@@ -131,6 +140,35 @@ export function createApp(store: Store, token: string, log: (line: string) => vo
   });
   app.put("/v1/progress/:key", limit, write);
   app.post("/v1/progress/:key", limit, write);
+
+  const media = createMediaHandler(opts.mediaRoot);
+  app.on(["GET", "HEAD"], "/v1/media/ganymede/*", media);
+
+  const ganymede = opts.ganymede && opts.ganymede.url && opts.ganymede.apiKey ? opts.ganymede : undefined;
+
+  app.get("/v1/capabilities", (c) => c.json({ delete: !!ganymede, media: !!opts.mediaRoot }));
+
+  app.delete("/v1/vods/ganymede/:id", async (c) => {
+    const id = c.req.param("id");
+    if (!UUID_RE.test(id)) return c.json({ error: "invalid id" }, 400);
+    if (!ganymede) return c.json({ error: "delete_not_configured" }, 501);
+    const res = await deleteGanymedeVod(ganymede, id);
+    if (res.ok) {
+      store.delete(`ganymede:${id}`);
+      log(`delete vod ${id}: deleted`);
+      return c.body(null, 204);
+    }
+    if (res.kind === "not_found") {
+      log(`delete vod ${id}: not_found`);
+      return c.json({ error: "not_found" }, 404);
+    }
+    if (res.kind === "auth_failed") {
+      log(`delete vod ${id}: ganymede_auth_failed (${res.status})`);
+      return c.json({ error: "ganymede_auth_failed" }, 502);
+    }
+    log(`delete vod ${id}: ganymede_error status=${res.status ?? "none"}`);
+    return c.json({ error: "ganymede_error", status: res.status, message: res.message }, 502);
+  });
 
   app.notFound((c) => c.json({ error: "not_found" }, 404));
   app.onError((err, c) => {

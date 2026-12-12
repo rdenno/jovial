@@ -4,17 +4,22 @@ import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.rdenno.jovial.network.ChatComment
+import com.rdenno.jovial.network.DeleteResult
 import com.rdenno.jovial.network.GanymedeApi
 import com.rdenno.jovial.network.GanymedeEmote
 import com.rdenno.jovial.network.GanymedeVod
 import com.rdenno.jovial.network.SyncApi
+import com.rdenno.jovial.network.SyncCapabilities
 import com.rdenno.jovial.network.SyncItem
 import com.rdenno.jovial.network.ThirdPartyEmoteFetcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
@@ -113,6 +118,14 @@ class PlayerViewModel : ViewModel() {
 
     private val _emoteCatalog = MutableStateFlow(EmoteCatalog())
     val emoteCatalog: StateFlow<EmoteCatalog> = _emoteCatalog.asStateFlow()
+
+    // What the sync server supports; null while sync is off or the server hasn't answered
+    private val _capabilities = MutableStateFlow<SyncCapabilities?>(null)
+    val capabilities: StateFlow<SyncCapabilities?> = _capabilities.asStateFlow()
+
+    // One-shot messages for the UI (shown as a toast)
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     // Null while sync is off. Its calls never throw (see SyncApi)
     private var syncApi: SyncApi? = null
@@ -241,6 +254,7 @@ class PlayerViewModel : ViewModel() {
     private fun applySyncConfig(url: String, token: String) {
         if (syncApi != null && syncConfig == (url to token)) return
         syncConfig = url to token
+        _capabilities.value = null
         syncApi = if (url.isBlank()) null else runCatching { SyncApi(url, token) }.getOrNull()
     }
 
@@ -260,7 +274,7 @@ class PlayerViewModel : ViewModel() {
         val prefs = sharedPrefs ?: return true
         val position = prefs.getLong("progress_$vodId", 0L)
         val ts = prefs.getLong("$PROGRESS_TS_PREFIX$vodId", 0L)
-        if (position <= 0L || ts <= 0L) {
+        if (position < 0L || ts <= 0L) {
             setDirty(vodId, false)
             return true
         }
@@ -312,6 +326,83 @@ class PlayerViewModel : ViewModel() {
         lastPushAtMs = now
         viewModelScope.launch {
             if (pushOne(vodId)) flushDirty()
+        }
+    }
+
+    /** Asks the sync server what it supports (delete etc.). No-op while sync is off. */
+    fun loadCapabilities() {
+        val sync = syncApi
+        if (sync == null) {
+            _capabilities.value = null
+            return
+        }
+        viewModelScope.launch {
+            val caps = runCatching { sync.fetchCapabilities() }.getOrNull()
+            // Ignore the answer if the sync config changed while the request was running
+            if (syncApi === sync) _capabilities.value = caps
+        }
+    }
+
+    /**
+     * Deletes [vod] on the server via the sync server. On success it is removed from the list and
+     * its local progress is cleared. [onDone] gets null on success or an error message.
+     */
+    fun deleteVod(vod: GanymedeVod, onDone: (String?) -> Unit) {
+        val sync = syncApi
+        if (sync == null) {
+            onDone("Sync server is not set up.")
+            return
+        }
+        viewModelScope.launch {
+            val error = when (val result = sync.deleteVod(vod.id)) {
+                is DeleteResult.Success -> null
+                is DeleteResult.NotFound -> null // already gone on the server; drop it here too
+                is DeleteResult.NotConfigured ->
+                    "Delete is not enabled on the sync server."
+                is DeleteResult.AuthFailed ->
+                    "The sync server could not sign in to Ganymede. Check its Ganymede credentials."
+                is DeleteResult.Error -> result.message
+            }
+            if (error == null) {
+                removeLocalProgress(vod.id)
+                _vods.update { list -> list.filter { it.id != vod.id } }
+                _messages.tryEmit("Deleted \"${vod.title}\"")
+            }
+            onDone(error)
+        }
+    }
+
+    private fun removeLocalProgress(vodId: String) {
+        sharedPrefs?.edit()
+            ?.remove("progress_$vodId")
+            ?.remove("$PROGRESS_TS_PREFIX$vodId")
+            ?.remove("$PROGRESS_DUR_PREFIX$vodId")
+            ?.apply()
+        setDirty(vodId, false)
+        lastPushedTs.remove(vodId)
+        _savedProgress.update { it - vodId }
+    }
+
+    /**
+     * Marks a video watched (position set to its full length) or unwatched (position 0), and
+     * sends that to the sync server if sync is on.
+     */
+    fun markWatched(vod: GanymedeVod, watched: Boolean) {
+        val prefs = sharedPrefs ?: return
+        val durationMs = vod.duration * 1000L
+        val position = if (watched) durationMs else 0L
+        if (watched && durationMs <= 0L) return
+        val editor = prefs.edit()
+            .putLong("progress_${vod.id}", position)
+            .putLong("$PROGRESS_TS_PREFIX${vod.id}", System.currentTimeMillis())
+        if (durationMs > 0L) editor.putLong("$PROGRESS_DUR_PREFIX${vod.id}", durationMs)
+        editor.apply()
+        _savedProgress.update { it + (vod.id to position) }
+        if (syncApi != null) {
+            setDirty(vod.id, true)
+            viewModelScope.launch {
+                if (pushOne(vod.id)) flushDirty()
+            }
         }
     }
 
@@ -404,6 +495,7 @@ class PlayerViewModel : ViewModel() {
                     _isConnecting.value = false
                     _connectionError.value = null
                     pullProgress()
+                    loadCapabilities()
                     onConnected?.invoke()
                 }
                 .onFailure { err ->
@@ -426,6 +518,7 @@ class PlayerViewModel : ViewModel() {
                 _vods.value = vodList
                 _isConnecting.value = false
                 pullProgress()
+                loadCapabilities()
             }.onFailure { err ->
                 _isConnecting.value = false
                 _connectionError.value =

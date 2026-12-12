@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useParams, useSearchParams } from 'react-router'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { ArrowLeft, Loader2, TriangleAlert, X } from 'lucide-react'
 import { clsx } from 'clsx'
-import { videoUrl } from '../api/ganymede'
+import { proxiedVideoUrl, videoUrl } from '../api/ganymede'
 import { useVod } from '../api/hooks'
 import { ChatPanel } from '../components/ChatPanel'
 import { PlayerControls } from '../components/PlayerControls'
 import type { SpriteInfo } from '../components/SeekBar'
 import { SyncIndicator } from '../components/SyncIndicator'
+import { VodMenu } from '../components/VodMenu'
 import { useChat } from '../lib/chat'
 import { useEmotes } from '../lib/emotes'
 import { formatDate, formatDuration } from '../lib/format'
+import { attachFragmentedMp4 } from '../lib/fmp4Mse'
 import { useProgressSync } from '../lib/progress'
 import { CHAT_DEFAULTS, PLAYER_DEFAULTS, loadJson, saveJson, usePersistedState, type ChatSettings, type PlayerPrefs } from '../lib/storage'
 
@@ -34,6 +36,7 @@ type FsVideo = HTMLVideoElement & { webkitEnterFullscreen?: () => void }
 
 export default function PlayerScreen() {
   const { vodId } = useParams<{ vodId: string }>()
+  const navigate = useNavigate()
   const [search] = useSearchParams()
   const tParam = search.get('t')
   const startAt = useMemo(() => {
@@ -44,7 +47,12 @@ export default function PlayerScreen() {
 
   const vodQuery = useVod(vodId)
   const vod = vodQuery.data
-  const src = vod ? videoUrl(vod) : ''
+  // Prefer jovial-server's /media/ route (fixed MP4 duration header); fall back once to Ganymede's own URL.
+  const primarySrc = vod ? proxiedVideoUrl(vod) : ''
+  const originalSrc = vod ? videoUrl(vod) : ''
+  const [useFallback, setUseFallback] = useState(false)
+  useEffect(() => setUseFallback(false), [vodId])
+  const src = useFallback || !primarySrc ? originalSrc : primarySrc
   const ready = !!vod && !!src
 
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -69,6 +77,34 @@ export default function PlayerScreen() {
       document.title = 'Jovial'
     }
   }, [vod])
+
+  // Feed the <video> from the /media/ URL through MSE (sidx-driven, instant seeks); the original
+  // Ganymede URL, or any browser/file MSE can't handle, plays natively. Errors before metadata on
+  // /media/ fall back once to the original URL (see handleFail).
+  const handleFail = useCallback(
+    (message?: string) => {
+      const v = videoRef.current
+      if (v && !useFallback && primarySrc && originalSrc && src === primarySrc && v.readyState < 1) {
+        setUseFallback(true)
+        return
+      }
+      setVideoError(message || v?.error?.message || 'This video could not be played.')
+    },
+    [useFallback, primarySrc, originalSrc, src],
+  )
+  const handleFailRef = useRef(handleFail)
+  handleFailRef.current = handleFail
+  useEffect(() => {
+    const v = videoRef.current
+    if (!v || !ready) return
+    setVideoError(null)
+    const handle = attachFragmentedMp4(v, src, {
+      forceNative: src !== primarySrc,
+      // Session expiry is surfaced app-wide by markSessionExpired(); don't also retry on another URL.
+      onError: (e) => (e.name === 'SessionExpiredError' ? setVideoError('Session expired.') : handleFailRef.current(e.message)),
+    })
+    return () => handle.destroy()
+  }, [ready, src, primarySrc])
 
   // Volume is remembered across videos and devices' sessions (localStorage).
   useEffect(() => {
@@ -243,7 +279,6 @@ export default function PlayerScreen() {
         <div className={clsx('relative min-w-0 flex-1 bg-black', stacked && 'aspect-video flex-none')}>
           <video
             ref={videoRef}
-            src={src}
             playsInline
             preload="metadata"
             className="absolute inset-0 size-full bg-black object-contain"
@@ -256,7 +291,7 @@ export default function PlayerScreen() {
               else v.pause()
             }}
             onDoubleClick={toggleFullscreen}
-            onError={() => setVideoError(videoRef.current?.error?.message || 'This video could not be played.')}
+            onError={() => handleFail()}
             onPlaying={() => setVideoError(null)}
           />
 
@@ -340,6 +375,7 @@ export default function PlayerScreen() {
             </p>
           </div>
           <SyncIndicator status={sync.status} />
+          <VodMenu vod={vod} mode="delete-only" onDeleted={() => navigate('/')} className="shrink-0" />
         </div>
       </div>
     </div>
