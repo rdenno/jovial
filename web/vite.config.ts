@@ -12,6 +12,8 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     port: 5173,
+    // Dev only: lets the Dockerised Playwright browsers reach the dev server (run vite with --host).
+    allowedHosts: ['host.docker.internal'],
     proxy: {
       '/api': { target: GANYMEDE, changeOrigin: true },
       '/data': { target: GANYMEDE, changeOrigin: true },

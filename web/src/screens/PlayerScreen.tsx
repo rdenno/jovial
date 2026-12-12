@@ -12,6 +12,7 @@ import { VodMenu } from '../components/VodMenu'
 import { useChat } from '../lib/chat'
 import { useEmotes } from '../lib/emotes'
 import { formatDate, formatDuration } from '../lib/format'
+import { attachFragmentedMp4 } from '../lib/fmp4Mse'
 import { useProgressSync } from '../lib/progress'
 import { CHAT_DEFAULTS, PLAYER_DEFAULTS, loadJson, saveJson, usePersistedState, type ChatSettings, type PlayerPrefs } from '../lib/storage'
 
@@ -76,6 +77,34 @@ export default function PlayerScreen() {
       document.title = 'Jovial'
     }
   }, [vod])
+
+  // Feed the <video> from the /media/ URL through MSE (sidx-driven, instant seeks); the original
+  // Ganymede URL, or any browser/file MSE can't handle, plays natively. Errors before metadata on
+  // /media/ fall back once to the original URL (see handleFail).
+  const handleFail = useCallback(
+    (message?: string) => {
+      const v = videoRef.current
+      if (v && !useFallback && primarySrc && originalSrc && src === primarySrc && v.readyState < 1) {
+        setUseFallback(true)
+        return
+      }
+      setVideoError(message || v?.error?.message || 'This video could not be played.')
+    },
+    [useFallback, primarySrc, originalSrc, src],
+  )
+  const handleFailRef = useRef(handleFail)
+  handleFailRef.current = handleFail
+  useEffect(() => {
+    const v = videoRef.current
+    if (!v || !ready) return
+    setVideoError(null)
+    const handle = attachFragmentedMp4(v, src, {
+      forceNative: src !== primarySrc,
+      // Session expiry is surfaced app-wide by markSessionExpired(); don't also retry on another URL.
+      onError: (e) => (e.name === 'SessionExpiredError' ? setVideoError('Session expired.') : handleFailRef.current(e.message)),
+    })
+    return () => handle.destroy()
+  }, [ready, src, primarySrc])
 
   // Volume is remembered across videos and devices' sessions (localStorage).
   useEffect(() => {
@@ -250,7 +279,6 @@ export default function PlayerScreen() {
         <div className={clsx('relative min-w-0 flex-1 bg-black', stacked && 'aspect-video flex-none')}>
           <video
             ref={videoRef}
-            src={src}
             playsInline
             preload="metadata"
             className="absolute inset-0 size-full bg-black object-contain"
@@ -263,16 +291,7 @@ export default function PlayerScreen() {
               else v.pause()
             }}
             onDoubleClick={toggleFullscreen}
-            onError={() => {
-              const v = videoRef.current
-              // Failed before metadata on /media/: retry once on the original URL. The pending resume /
-              // ?t= position is applied by useProgressSync when metadata loads from the new source.
-              if (v && !useFallback && primarySrc && originalSrc && src === primarySrc && v.readyState < 1) {
-                setUseFallback(true)
-                return
-              }
-              setVideoError(v?.error?.message || 'This video could not be played.')
-            }}
+            onError={() => handleFail()}
             onPlaying={() => setVideoError(null)}
           />
 
