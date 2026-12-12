@@ -68,6 +68,7 @@ import androidx.core.app.PictureInPictureModeChangedInfo
 import androidx.core.util.Consumer
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -188,10 +189,16 @@ fun GanymedePlayerScreen(
         exoPlayer.volume = config.playerVolume.coerceIn(0f, 1f)
     }
 
+    // Total length for progress sync: the player's once known, else what the server listed
+    fun knownDurationMs(): Long {
+        val playerDuration = exoPlayer.duration
+        return if (playerDuration != C.TIME_UNSET && playerDuration > 0L) playerDuration else vod.duration * 1000L
+    }
+
     // Release the player when leaving the screen
     DisposableEffect(Unit) {
         onDispose {
-            viewModel.savePlaybackPosition(vod.id, exoPlayer.currentPosition)
+            viewModel.syncPlaybackPosition(vod.id, exoPlayer.currentPosition, knownDurationMs(), force = true)
             viewModel.resetChatState()
             exoPlayer.release()
         }
@@ -301,6 +308,10 @@ fun GanymedePlayerScreen(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                // Paused: send the position right away so another device can pick up from here
+                if (!playing) {
+                    viewModel.syncPlaybackPosition(vod.id, exoPlayer.currentPosition, knownDurationMs(), force = true)
+                }
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -367,8 +378,20 @@ fun GanymedePlayerScreen(
         }
     }
 
+    // Push the position when the app goes to the background (playback may continue there)
+    DisposableEffect(activity) {
+        val lifecycle = activity?.lifecycle
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                viewModel.syncPlaybackPosition(vod.id, exoPlayer.currentPosition, knownDurationMs(), force = true)
+            }
+        }
+        lifecycle?.addObserver(observer)
+        onDispose { lifecycle?.removeObserver(observer) }
+    }
+
     fun handleBack() {
-        viewModel.savePlaybackPosition(vod.id, exoPlayer.currentPosition)
+        viewModel.syncPlaybackPosition(vod.id, exoPlayer.currentPosition, knownDurationMs(), force = true)
         onBack()
     }
 
@@ -387,7 +410,14 @@ fun GanymedePlayerScreen(
     }
 
     // Restore saved playback position and start video + chat sync immediately
+    var syncChecked by remember(vod.id) { mutableStateOf(false) }
     LaunchedEffect(vod.id, config.useRenderedChatVideo) {
+        // With sync on, adopt the sync server's position if another device watched further
+        // recently (a 2 s timeout at most; failures are ignored)
+        if (!syncChecked) {
+            syncChecked = true
+            viewModel.refreshProgressFromServer(vod.id)
+        }
         val savedPos = viewModel.getSavedPlaybackPosition(vod.id)
         val startPos = if (savedPos > 3000L && (vod.duration <= 0 || savedPos < (vod.duration * 1000L - 10000L))) {
             savedPos
@@ -430,7 +460,7 @@ fun GanymedePlayerScreen(
                 val nowSec = currentMs / 1000L
                 if (nowSec > 0L && kotlin.math.abs(nowSec - lastSavedSec) >= 5L) {
                     lastSavedSec = nowSec
-                    viewModel.savePlaybackPosition(vod.id, currentMs)
+                    viewModel.syncPlaybackPosition(vod.id, currentMs, knownDurationMs(), force = false)
                 }
             }
             delay(500L)

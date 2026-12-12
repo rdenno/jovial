@@ -1,0 +1,23 @@
+{
+  "name": "jovial-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Watch-progress sync service for Jovial",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "test": "tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.11",
+    "hono": "5.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  }
+}

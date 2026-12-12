@@ -33,12 +33,17 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.rdenno.jovial.network.GanymedeVod
 import com.rdenno.jovial.ui.GanymedePlayerScreen
+import com.rdenno.jovial.ui.PREF_SYNC_TOKEN
+import com.rdenno.jovial.ui.PREF_SYNC_URL
 import com.rdenno.jovial.ui.PlayerViewModel
 
 private const val PREFS_NAME = "jovial_prefs"
@@ -80,6 +85,12 @@ fun JovialApp(viewModel: PlayerViewModel = viewModel()) {
     var apiKeyInput by remember {
         mutableStateOf(prefs.getString(KEY_API_KEY, "") ?: "")
     }
+    var syncUrlInput by remember {
+        mutableStateOf(prefs.getString(PREF_SYNC_URL, "") ?: "")
+    }
+    var syncTokenInput by remember {
+        mutableStateOf(prefs.getString(PREF_SYNC_TOKEN, "") ?: "")
+    }
 
     val vods by viewModel.vods.collectAsState()
     val savedProgress by viewModel.savedProgress.collectAsState()
@@ -87,7 +98,26 @@ fun JovialApp(viewModel: PlayerViewModel = viewModel()) {
     val isConnected by viewModel.isConnected.collectAsState()
     val connectionError by viewModel.connectionError.collectAsState()
 
+    // Pull the other devices' watch progress when the app comes back to the foreground, and retry
+    // any progress that couldn't be sent when it goes to the background
+    val lifecycleOwner = context as? ComponentActivity
+    DisposableEffect(lifecycleOwner) {
+        val lifecycle = lifecycleOwner?.lifecycle
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    if (viewModel.isConnected.value) viewModel.pullProgress()
+                }
+                Lifecycle.Event.ON_STOP -> viewModel.flushDirtyProgress()
+                else -> Unit
+            }
+        }
+        lifecycle?.addObserver(observer)
+        onDispose { lifecycle?.removeObserver(observer) }
+    }
+
     fun triggerConnect() {
+        viewModel.configureSync(syncUrlInput, syncTokenInput)
         viewModel.connectToServer(
             rawUrl = serverUrlInput,
             apiKey = apiKeyInput,
@@ -116,6 +146,10 @@ fun JovialApp(viewModel: PlayerViewModel = viewModel()) {
                     onServerUrlChange = { serverUrlInput = it },
                     apiKeyInput = apiKeyInput,
                     onApiKeyChange = { apiKeyInput = it },
+                    syncUrlInput = syncUrlInput,
+                    onSyncUrlChange = { syncUrlInput = it },
+                    syncTokenInput = syncTokenInput,
+                    onSyncTokenChange = { syncTokenInput = it },
                     isConnecting = isConnecting,
                     connectionError = connectionError,
                     onConnect = { triggerConnect() }
@@ -142,6 +176,10 @@ private fun StartupConnectionScreen(
     onServerUrlChange: (String) -> Unit,
     apiKeyInput: String,
     onApiKeyChange: (String) -> Unit,
+    syncUrlInput: String,
+    onSyncUrlChange: (String) -> Unit,
+    syncTokenInput: String,
+    onSyncTokenChange: (String) -> Unit,
     isConnecting: Boolean,
     connectionError: String?,
     onConnect: () -> Unit
@@ -221,6 +259,35 @@ private fun StartupConnectionScreen(
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Ascii,
+                        imeAction = ImeAction.Next
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = syncUrlInput,
+                    onValueChange = onSyncUrlChange,
+                    label = { Text("Sync server URL (Optional)") },
+                    placeholder = { Text("http://<server>:4810") },
+                    supportingText = {
+                        Text("Syncs watch progress across devices. Leave blank to keep it on this device only.")
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Next
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = syncTokenInput,
+                    onValueChange = onSyncTokenChange,
+                    label = { Text("Sync token (Optional)") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
                         imeAction = ImeAction.Go
                     ),
                     keyboardActions = KeyboardActions(
