@@ -37,6 +37,43 @@ export async function putProgress(key: string, body: ProgressWrite): Promise<Pro
   return (await res.json()) as ProgressItem
 }
 
+export interface Capabilities {
+  delete: boolean
+  media: boolean
+}
+
+export async function fetchCapabilities(signal?: AbortSignal): Promise<Capabilities> {
+  const res = await request('/sync/v1/capabilities', { signal })
+  const body = (await res.json()) as Partial<Capabilities>
+  return { delete: body.delete === true, media: body.media === true }
+}
+
+/** Permanently deletes the VOD (video, chat, thumbnails) via jovial-server -> Ganymede. Resolves on 204. */
+export async function deleteVod(vodId: string): Promise<void> {
+  await request(`/sync/v1/vods/ganymede/${encodeURIComponent(vodId)}`, { method: 'DELETE' })
+}
+
+/** Human-readable text for a failed deleteVod. */
+export function deleteErrorMessage(e: unknown): string {
+  if (e instanceof HttpError) {
+    let code = ''
+    let message = ''
+    try {
+      const b = JSON.parse(e.body) as { error?: string; message?: string }
+      code = b.error ?? ''
+      message = b.message ?? ''
+    } catch {
+      /* not JSON */
+    }
+    if (e.status === 501 || code === 'delete_not_configured') return "Deleting isn't set up on the server"
+    if (code === 'ganymede_auth_failed') return "The server's Ganymede API key was rejected"
+    if (e.status === 404) return 'The server could not find this video. It may already be deleted.'
+    if (code === 'ganymede_error') return message ? `Ganymede failed to delete the video: ${message}` : 'Ganymede failed to delete the video'
+    return `Delete failed (HTTP ${e.status})`
+  }
+  return "Couldn't reach the server"
+}
+
 /** For pagehide / tab hidden: the server accepts POST with a text/plain JSON body. */
 export function beaconProgress(key: string, body: ProgressWrite): boolean {
   try {

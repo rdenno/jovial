@@ -9,10 +9,13 @@ export class SessionExpiredError extends Error {
 
 export class HttpError extends Error {
   status: number
-  constructor(status: number, url: string) {
+  /** Response body text (error responses only), for callers that map error codes. */
+  body: string
+  constructor(status: number, url: string, body = '') {
     super(`HTTP ${status} for ${url}`)
     this.name = 'HttpError'
     this.status = status
+    this.body = body
   }
 }
 
@@ -39,7 +42,7 @@ export async function request(url: string, init: RequestInit = {}): Promise<Resp
     markSessionExpired()
     throw new SessionExpiredError()
   }
-  if (!res.ok) throw new HttpError(res.status, url)
+  if (!res.ok) throw new HttpError(res.status, url, await res.text().catch(() => ''))
   return res
 }
 

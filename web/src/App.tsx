@@ -1,5 +1,6 @@
 import { Link, Route, Routes } from 'react-router'
 import { useSessionExpired } from './lib/session'
+import { ToastProvider } from './lib/toast'
 import { SessionExpired } from './components/SessionExpired'
 import LibraryScreen from './screens/LibraryScreen'
 import PlayerScreen from './screens/PlayerScreen'
@@ -7,6 +8,7 @@ import PlayerScreen from './screens/PlayerScreen'
 export default function App() {
   const expired = useSessionExpired()
   return (
+    <ToastProvider>
     <div className="min-h-dvh flex flex-col">
       <header className="sticky top-0 z-30 h-12 shrink-0 border-b border-line bg-bg/90 backdrop-blur flex items-center px-4 gap-2">
         <Link to="/" className="flex items-center gap-2 font-semibold tracking-wide">
@@ -30,5 +32,6 @@ export default function App() {
       </main>
       {expired && <SessionExpired />}
     </div>
+    </ToastProvider>
   )
 }

@@ -88,6 +88,21 @@ export function thumbnailUrl(vod: Vod): string {
   return mediaUrl(vod.web_thumbnail_path || vod.thumbnail_path)
 }
 
+/** Original Ganymede URL of the video file (/data/videos/...). Fallback source. */
 export function videoUrl(vod: Vod): string {
   return mediaUrl(vod.video_path)
+}
+
+const VIDEOS_PREFIX = '/data/videos/'
+
+/**
+ * jovial-server's media route (proxied at /media/), which serves the same file with a corrected
+ * MP4 header so Firefox shows the real duration. Empty when the path is not under /data/videos/.
+ */
+export function proxiedVideoUrl(vod: Vod): string {
+  const p = vod.video_path
+  if (!p) return ''
+  const withSlash = p.startsWith('/') ? p : `/${p}`
+  if (!withSlash.startsWith(VIDEOS_PREFIX) || withSlash.length === VIDEOS_PREFIX.length) return ''
+  return mediaUrl(`/media/${withSlash.slice(VIDEOS_PREFIX.length)}`)
 }

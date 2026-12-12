@@ -3,6 +3,7 @@ import { Check, Radio } from 'lucide-react'
 import { clsx } from 'clsx'
 import { mediaUrl, thumbnailUrl } from '../api/ganymede'
 import type { ProgressItem, Vod } from '../api/types'
+import { VodMenu } from './VodMenu'
 import { formatDate, formatDuration, isResumable } from '../lib/format'
 
 export function VodCard({ vod, progress }: { vod: Vod; progress?: ProgressItem }) {
@@ -15,10 +16,8 @@ export function VodCard({ vod, progress }: { vod: Vod; progress?: ProgressItem }
   const inProgress = vod.status !== 'completed'
 
   return (
-    <Link
-      to={`/watch/${vod.id}`}
-      className="group block overflow-hidden rounded-xl border border-line bg-surface transition hover:border-accent/60 hover:-translate-y-0.5"
-    >
+    <div className="group relative overflow-hidden rounded-xl border border-line bg-surface transition hover:border-accent/60 hover:-translate-y-0.5">
+    <Link to={`/watch/${vod.id}`} className="block">
       <div className="relative aspect-video bg-surface-2">
         {thumb && <img src={thumb} alt="" loading="lazy" className="size-full object-cover" />}
         {inProgress && (
@@ -28,7 +27,7 @@ export function VodCard({ vod, progress }: { vod: Vod; progress?: ProgressItem }
           </span>
         )}
         {watched && (
-          <span className="absolute right-2 top-2 grid size-6 place-items-center rounded-full bg-emerald-600" title="Watched">
+          <span className="absolute right-11 top-2 grid size-6 place-items-center rounded-full bg-emerald-600" title="Watched">
             <Check className="size-4" />
           </span>
         )}
@@ -53,5 +52,7 @@ export function VodCard({ vod, progress }: { vod: Vod; progress?: ProgressItem }
         {resumable && <div className="mt-1 text-xs text-muted">Resume at {formatDuration(posMs / 1000)}</div>}
       </div>
     </Link>
+    <VodMenu vod={vod} progress={progress} className="absolute right-1.5 top-1.5 z-10" />
+    </div>
   )
 }

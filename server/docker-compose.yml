@@ -9,6 +9,12 @@ services:
     env_file: .env
     volumes:
       - jovial-data:/data
+      # Ganymede videos, read-only, served at /v1/media/ganymede/* (set MEDIA_ROOT=/media/ganymede in .env)
+      # - /path/to/ganymede/videos:/media/ganymede:ro
+    # "Delete video" needs GANYMEDE_URL and GANYMEDE_API_KEY (scope vod:admin) in .env. On Linux, reaching the host
+    # as host.docker.internal also needs:
+    # extra_hosts:
+    #   - "host.docker.internal:host-gateway"
 
 volumes:
   jovial-data:

@@ -15,6 +15,13 @@ export default defineConfig({
     proxy: {
       '/api': { target: GANYMEDE, changeOrigin: true },
       '/data': { target: GANYMEDE, changeOrigin: true },
+      // jovial-server's media route (patched MP4 headers); the real proxy maps /media/ the same way.
+      '/media': {
+        target: SYNC,
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/media/, '/v1/media/ganymede'),
+        headers: TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {},
+      },
       '/sync': {
         target: SYNC,
         changeOrigin: true,

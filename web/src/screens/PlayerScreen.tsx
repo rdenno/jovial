@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useParams, useSearchParams } from 'react-router'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { ArrowLeft, Loader2, TriangleAlert, X } from 'lucide-react'
 import { clsx } from 'clsx'
-import { videoUrl } from '../api/ganymede'
+import { proxiedVideoUrl, videoUrl } from '../api/ganymede'
 import { useVod } from '../api/hooks'
 import { ChatPanel } from '../components/ChatPanel'
 import { PlayerControls } from '../components/PlayerControls'
 import type { SpriteInfo } from '../components/SeekBar'
 import { SyncIndicator } from '../components/SyncIndicator'
+import { VodMenu } from '../components/VodMenu'
 import { useChat } from '../lib/chat'
 import { useEmotes } from '../lib/emotes'
 import { formatDate, formatDuration } from '../lib/format'
@@ -34,6 +35,7 @@ type FsVideo = HTMLVideoElement & { webkitEnterFullscreen?: () => void }
 
 export default function PlayerScreen() {
   const { vodId } = useParams<{ vodId: string }>()
+  const navigate = useNavigate()
   const [search] = useSearchParams()
   const tParam = search.get('t')
   const startAt = useMemo(() => {
@@ -44,7 +46,12 @@ export default function PlayerScreen() {
 
   const vodQuery = useVod(vodId)
   const vod = vodQuery.data
-  const src = vod ? videoUrl(vod) : ''
+  // Prefer jovial-server's /media/ route (fixed MP4 duration header); fall back once to Ganymede's own URL.
+  const primarySrc = vod ? proxiedVideoUrl(vod) : ''
+  const originalSrc = vod ? videoUrl(vod) : ''
+  const [useFallback, setUseFallback] = useState(false)
+  useEffect(() => setUseFallback(false), [vodId])
+  const src = useFallback || !primarySrc ? originalSrc : primarySrc
   const ready = !!vod && !!src
 
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -256,7 +263,16 @@ export default function PlayerScreen() {
               else v.pause()
             }}
             onDoubleClick={toggleFullscreen}
-            onError={() => setVideoError(videoRef.current?.error?.message || 'This video could not be played.')}
+            onError={() => {
+              const v = videoRef.current
+              // Failed before metadata on /media/: retry once on the original URL. The pending resume /
+              // ?t= position is applied by useProgressSync when metadata loads from the new source.
+              if (v && !useFallback && primarySrc && originalSrc && src === primarySrc && v.readyState < 1) {
+                setUseFallback(true)
+                return
+              }
+              setVideoError(v?.error?.message || 'This video could not be played.')
+            }}
             onPlaying={() => setVideoError(null)}
           />
 
@@ -340,6 +356,7 @@ export default function PlayerScreen() {
             </p>
           </div>
           <SyncIndicator status={sync.status} />
+          <VodMenu vod={vod} mode="delete-only" onDeleted={() => navigate('/')} className="shrink-0" />
         </div>
       </div>
     </div>
