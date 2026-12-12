@@ -1,11 +1,14 @@
 package com.rdenno.jovial.ui
 
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.rdenno.jovial.network.ChatComment
 import com.rdenno.jovial.network.GanymedeApi
 import com.rdenno.jovial.network.GanymedeEmote
 import com.rdenno.jovial.network.GanymedeVod
+import com.rdenno.jovial.network.SyncApi
+import com.rdenno.jovial.network.SyncItem
 import com.rdenno.jovial.network.ThirdPartyEmoteFetcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -17,6 +20,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import java.io.File
 import kotlin.math.abs
@@ -28,10 +32,23 @@ private const val CHAT_PREFETCH_MARGIN_SECONDS = 15.0
 private const val MAX_VISIBLE_CHAT = 150
 
 private const val KEY_DISPLAY_MODE = "layout_display_mode"
-private const val KEY_CHAT_SIDE = "layout_chat_side"
+private const val KEY_CHAT_SIDE = "layout_chat_side" // landscape
+private const val KEY_PORTRAIT_CHAT_SIDE = "layout_portrait_chat_side"
 private const val KEY_CHAT_WIDTH = "layout_chat_width"
 private const val KEY_OVERLAY_OPACITY = "layout_overlay_opacity"
 private const val KEY_FONT_SIZE = "layout_font_size"
+private const val KEY_IGNORE_AUDIO_FOCUS = "player_ignore_audio_focus"
+private const val KEY_PLAYER_VOLUME = "player_volume"
+
+// Optional cross-device progress sync (jovial-server); blank URL means sync is off
+const val PREF_SYNC_URL = "sync_url"
+const val PREF_SYNC_TOKEN = "sync_token"
+private const val PREF_SYNC_DIRTY = "sync_dirty"
+private const val SYNC_KEY_PREFIX = "ganymede:"
+private const val PROGRESS_TS_PREFIX = "progress_ts_"
+private const val PROGRESS_DUR_PREFIX = "progress_dur_"
+private const val PUSH_INTERVAL_MS = 15_000L
+private const val SINGLE_FETCH_TIMEOUT_MS = 2_500L
 
 enum class ChatDisplayMode {
     HIDDEN,
@@ -46,12 +63,20 @@ enum class ChatSide {
 
 data class PlayerLayoutConfig(
     val displayMode: ChatDisplayMode = ChatDisplayMode.SIDE_BY_SIDE,
-    val chatSide: ChatSide = ChatSide.RIGHT,
+    val chatSide: ChatSide = ChatSide.RIGHT,          // Landscape: LEFT / RIGHT of the video
+    val portraitChatSide: ChatSide = ChatSide.RIGHT,  // Portrait: LEFT = above, RIGHT = below
     val chatWidthFraction: Float = 0.28f, // 18% to 45% of screen width
     val overlayOpacity: Float = 0.55f,    // Background alpha in Overlay mode
     val fontSizeSp: Float = 13f,
-    val useRenderedChatVideo: Boolean = false
-)
+    val useRenderedChatVideo: Boolean = false,
+    val ignoreAudioFocus: Boolean = true,
+    val playerVolume: Float = 1f
+) {
+    fun chatSide(isPortrait: Boolean): ChatSide = if (isPortrait) portraitChatSide else chatSide
+
+    fun withChatSide(isPortrait: Boolean, side: ChatSide): PlayerLayoutConfig =
+        if (isPortrait) copy(portraitChatSide = side) else copy(chatSide = side)
+}
 
 data class EmoteCatalog(
     val byName: Map<String, GanymedeEmote> = emptyMap(),
@@ -89,6 +114,13 @@ class PlayerViewModel : ViewModel() {
     private val _emoteCatalog = MutableStateFlow(EmoteCatalog())
     val emoteCatalog: StateFlow<EmoteCatalog> = _emoteCatalog.asStateFlow()
 
+    // Null while sync is off. Its calls never throw (see SyncApi)
+    private var syncApi: SyncApi? = null
+    private var syncConfig: Pair<String, String> = "" to ""
+    private var lastPushAtMs = 0L
+    // vodId -> local timestamp of the progress last sent (or being sent), to skip duplicate pushes
+    private val lastPushedTs = HashMap<String, Long>()
+
     private var lastSyncedSecond: Double = -1.0
     private var chatJob: Job? = null
     private var prefetchJob: Job? = null
@@ -107,6 +139,10 @@ class PlayerViewModel : ViewModel() {
         sharedPrefs = prefs
         GanymedeApi.cacheDir = cacheDir
         loadAllSavedProgress()
+        applySyncConfig(
+            prefs.getString(PREF_SYNC_URL, "") ?: "",
+            prefs.getString(PREF_SYNC_TOKEN, "") ?: ""
+        )
         if (firstInit) {
             loadLayoutConfig()
             viewModelScope.launch(Dispatchers.IO) { GanymedeApi.purgeCachedMedia() }
@@ -123,9 +159,14 @@ class PlayerViewModel : ViewModel() {
             chatSide = prefs.getString(KEY_CHAT_SIDE, null)
                 ?.let { name -> ChatSide.entries.firstOrNull { it.name == name } }
                 ?: defaults.chatSide,
+            portraitChatSide = prefs.getString(KEY_PORTRAIT_CHAT_SIDE, null)
+                ?.let { name -> ChatSide.entries.firstOrNull { it.name == name } }
+                ?: defaults.portraitChatSide,
             chatWidthFraction = prefs.getFloat(KEY_CHAT_WIDTH, defaults.chatWidthFraction),
             overlayOpacity = prefs.getFloat(KEY_OVERLAY_OPACITY, defaults.overlayOpacity),
-            fontSizeSp = prefs.getFloat(KEY_FONT_SIZE, defaults.fontSizeSp)
+            fontSizeSp = prefs.getFloat(KEY_FONT_SIZE, defaults.fontSizeSp),
+            ignoreAudioFocus = prefs.getBoolean(KEY_IGNORE_AUDIO_FOCUS, defaults.ignoreAudioFocus),
+            playerVolume = prefs.getFloat(KEY_PLAYER_VOLUME, defaults.playerVolume).coerceIn(0f, 1f)
         )
     }
 
@@ -138,9 +179,12 @@ class PlayerViewModel : ViewModel() {
         }
         editor
             .putString(KEY_CHAT_SIDE, config.chatSide.name)
+            .putString(KEY_PORTRAIT_CHAT_SIDE, config.portraitChatSide.name)
             .putFloat(KEY_CHAT_WIDTH, config.chatWidthFraction)
             .putFloat(KEY_OVERLAY_OPACITY, config.overlayOpacity)
             .putFloat(KEY_FONT_SIZE, config.fontSizeSp)
+            .putBoolean(KEY_IGNORE_AUDIO_FOCUS, config.ignoreAudioFocus)
+            .putFloat(KEY_PLAYER_VOLUME, config.playerVolume.coerceIn(0f, 1f))
             .apply()
     }
 
@@ -148,7 +192,9 @@ class PlayerViewModel : ViewModel() {
         val prefs = sharedPrefs ?: return
         val map = mutableMapOf<String, Long>()
         for ((key, value) in prefs.all) {
-            if (key.startsWith("progress_") && value is Long) {
+            if (key.startsWith("progress_") && !key.startsWith(PROGRESS_TS_PREFIX) &&
+                !key.startsWith(PROGRESS_DUR_PREFIX) && value is Long
+            ) {
                 val vodId = key.removePrefix("progress_")
                 map[vodId] = value
             }
@@ -160,10 +206,158 @@ class PlayerViewModel : ViewModel() {
         return sharedPrefs?.getLong("progress_$vodId", 0L) ?: 0L
     }
 
-    fun savePlaybackPosition(vodId: String, positionMs: Long) {
+    fun savePlaybackPosition(vodId: String, positionMs: Long, durationMs: Long = 0L) {
         if (positionMs <= 0L) return
-        sharedPrefs?.edit()?.putLong("progress_$vodId", positionMs)?.apply()
+        val prefs = sharedPrefs
+        if (prefs != null) {
+            val editor = prefs.edit()
+            // The timestamp is only bumped when the position really changed, so merely opening and
+            // leaving a video can't make this device's old position look newer than another's
+            if (prefs.getLong("progress_$vodId", 0L) != positionMs) {
+                editor.putLong("progress_$vodId", positionMs)
+                    .putLong("$PROGRESS_TS_PREFIX$vodId", System.currentTimeMillis())
+            }
+            if (durationMs > 0L) {
+                editor.putLong("$PROGRESS_DUR_PREFIX$vodId", durationMs)
+            }
+            editor.apply()
+        }
         _savedProgress.update { it + (vodId to positionMs) }
+    }
+
+    // --- Cross-device progress sync (optional; every failure is swallowed) ---
+
+    /** Saves the sync server URL / token (blank URL turns sync off) and starts using them. */
+    fun configureSync(rawUrl: String, token: String) {
+        val url = GanymedeApi.normalizeServerUrl(rawUrl)
+        val cleanToken = token.trim()
+        sharedPrefs?.edit()
+            ?.putString(PREF_SYNC_URL, url)
+            ?.putString(PREF_SYNC_TOKEN, cleanToken)
+            ?.apply()
+        applySyncConfig(url, cleanToken)
+    }
+
+    private fun applySyncConfig(url: String, token: String) {
+        if (syncApi != null && syncConfig == (url to token)) return
+        syncConfig = url to token
+        syncApi = if (url.isBlank()) null else runCatching { SyncApi(url, token) }.getOrNull()
+    }
+
+    private fun dirtyIds(): Set<String> =
+        sharedPrefs?.getStringSet(PREF_SYNC_DIRTY, null)?.toSet() ?: emptySet()
+
+    private fun setDirty(vodId: String, dirty: Boolean) {
+        val prefs = sharedPrefs ?: return
+        val ids = dirtyIds().toMutableSet()
+        val changed = if (dirty) ids.add(vodId) else ids.remove(vodId)
+        if (changed) prefs.edit().putStringSet(PREF_SYNC_DIRTY, ids).apply()
+    }
+
+    /** Sends the locally stored progress of one video. True if done or nothing needed sending. */
+    private suspend fun pushOne(vodId: String): Boolean {
+        val sync = syncApi ?: return true
+        val prefs = sharedPrefs ?: return true
+        val position = prefs.getLong("progress_$vodId", 0L)
+        val ts = prefs.getLong("$PROGRESS_TS_PREFIX$vodId", 0L)
+        if (position <= 0L || ts <= 0L) {
+            setDirty(vodId, false)
+            return true
+        }
+        val duration = prefs.getLong("$PROGRESS_DUR_PREFIX$vodId", 0L)
+        val item = SyncItem(
+            key = SYNC_KEY_PREFIX + vodId,
+            positionMs = position,
+            durationMs = if (duration > 0L) duration else null,
+            watched = duration > 0L && position * 100 >= duration * 95,
+            updatedAt = ts,
+            device = "android"
+        )
+        lastPushedTs[vodId] = ts
+        val ok = runCatching { sync.putProgress(item) }.getOrDefault(false)
+        if (ok) {
+            // A newer local position has its own push pending; leave its dirty mark alone
+            if (prefs.getLong("$PROGRESS_TS_PREFIX$vodId", 0L) == ts) setDirty(vodId, false)
+        } else {
+            if (lastPushedTs[vodId] == ts) lastPushedTs.remove(vodId)
+            setDirty(vodId, true)
+        }
+        return ok
+    }
+
+    /** Retries pushes that failed earlier; stops at the first failure (the server is likely down). */
+    private suspend fun flushDirty() {
+        for (id in dirtyIds()) {
+            if (!pushOne(id)) break
+        }
+    }
+
+    fun flushDirtyProgress() {
+        if (syncApi == null) return
+        viewModelScope.launch { flushDirty() }
+    }
+
+    /**
+     * Records the playback position locally and, with sync on, sends it to the sync server: at
+     * most every PUSH_INTERVAL_MS unless [force] (pause, leaving the player, app in background).
+     */
+    fun syncPlaybackPosition(vodId: String, positionMs: Long, durationMs: Long, force: Boolean) {
+        savePlaybackPosition(vodId, positionMs, durationMs)
+        if (syncApi == null || positionMs <= 0L) return
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - lastPushAtMs < PUSH_INTERVAL_MS) return
+        val ts = sharedPrefs?.getLong("$PROGRESS_TS_PREFIX$vodId", 0L) ?: 0L
+        if (ts <= 0L) return
+        if (lastPushedTs[vodId] == ts && vodId !in dirtyIds()) return
+        lastPushAtMs = now
+        viewModelScope.launch {
+            if (pushOne(vodId)) flushDirty()
+        }
+    }
+
+    /** Fetches all progress from the server, adopts whatever is newer, then retries failed pushes. */
+    fun pullProgress() {
+        val sync = syncApi ?: return
+        viewModelScope.launch {
+            val items = runCatching { sync.fetchAll() }.getOrNull() ?: return@launch
+            applyRemoteProgress(items)
+            flushDirty()
+        }
+    }
+
+    /** Before playback: adopts the server's position for this video if it is newer (2 s at most). */
+    suspend fun refreshProgressFromServer(vodId: String) {
+        val sync = syncApi ?: return
+        val item = runCatching {
+            withTimeoutOrNull(SINGLE_FETCH_TIMEOUT_MS) { sync.fetchOne(SYNC_KEY_PREFIX + vodId) }
+        }.getOrNull() ?: return
+        applyRemoteProgress(listOf(item))
+    }
+
+    private fun applyRemoteProgress(items: List<SyncItem>) {
+        val prefs = sharedPrefs ?: return
+        val editor = prefs.edit()
+        val updates = mutableMapOf<String, Long>()
+        for (item in items) {
+            if (!item.key.startsWith(SYNC_KEY_PREFIX) || item.updatedAt <= 0L) continue
+            val vodId = item.key.removePrefix(SYNC_KEY_PREFIX)
+            if (vodId.isBlank()) continue
+            val localTs = prefs.getLong("$PROGRESS_TS_PREFIX$vodId", 0L)
+            if (item.updatedAt <= localTs) continue
+            editor.putLong("progress_$vodId", item.positionMs)
+                .putLong("$PROGRESS_TS_PREFIX$vodId", item.updatedAt)
+            val duration = item.durationMs
+            if (duration != null && duration > 0L) {
+                editor.putLong("$PROGRESS_DUR_PREFIX$vodId", duration)
+            }
+            updates[vodId] = item.positionMs
+            // The server's copy is the newer one, so a failed older push no longer matters
+            setDirty(vodId, false)
+        }
+        if (updates.isNotEmpty()) {
+            editor.apply()
+            _savedProgress.update { it + updates }
+        }
     }
 
     fun connectToServer(rawUrl: String, apiKey: String?, onConnected: (() -> Unit)? = null) {
@@ -209,6 +403,7 @@ class PlayerViewModel : ViewModel() {
                     _isConnected.value = true
                     _isConnecting.value = false
                     _connectionError.value = null
+                    pullProgress()
                     onConnected?.invoke()
                 }
                 .onFailure { err ->
@@ -230,6 +425,7 @@ class PlayerViewModel : ViewModel() {
             }.onSuccess { vodList ->
                 _vods.value = vodList
                 _isConnecting.value = false
+                pullProgress()
             }.onFailure { err ->
                 _isConnecting.value = false
                 _connectionError.value =

@@ -1,0 +1,14 @@
+services:
+  jovial-server:
+    build: .
+    image: jovial-server:latest
+    container_name: jovial-server
+    restart: unless-stopped
+    ports:
+      - "4810:4810"
+    env_file: .env
+    volumes:
+      - jovial-data:/data
+
+volumes:
+  jovial-data:

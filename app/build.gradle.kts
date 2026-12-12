@@ -12,8 +12,8 @@ android {
         applicationId = "com.rdenno.jovial"
         minSdk = 24
         targetSdk = 35
-        versionCode = 13
-        versionName = "1.5.8"
+        versionCode = 16
+        versionName = "1.7.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

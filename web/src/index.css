@@ -1,0 +1,46 @@
+@import "tailwindcss";
+
+@theme {
+  --color-bg: #0d0a1f;
+  --color-surface: #17122f;
+  --color-surface-2: #221b45;
+  --color-line: #2e2658;
+  --color-accent: #f0a561;
+  --color-accent-strong: #ff6a3d;
+  --color-muted: #9a93bd;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-bg);
+  color: #ece9fb;
+  font-family: var(--font-sans);
+  -webkit-tap-highlight-color: transparent;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--color-accent) 40%, transparent);
+}
+
+/* Slim scrollbars to match the dark UI */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line) transparent;
+}
+
+input[type="range"].jv-range {
+  accent-color: var(--color-accent);
+  height: 4px;
+  cursor: pointer;
+}
+
+.jv-chat-text {
+  text-shadow: 0 0 2px rgba(0, 0, 0, 0.6);
+}

@@ -1,0 +1,12 @@
+{
+  "name": "Jovial",
+  "short_name": "Jovial",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#120c2e",
+  "theme_color": "#120c2e",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

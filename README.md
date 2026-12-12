@@ -5,6 +5,7 @@ A lightweight native Android client for [Ganymede](https://github.com/Zibbp/gany
 ## Features
 
 - **Ganymede REST API Integration**: Connects to your local Ganymede instance or over private networks (e.g., ZeroTier / Tailscale) with optional API Key authentication.
+- **Cross-Device Progress Sync (optional)**: Point the app at a jovial-server (Sync server URL + token on the connect screen) and watch progress follows you between devices, newest position wins. Leave it blank to keep progress on the device.
 - **Adaptive Chat & Video HUD**:
   - **Side-by-Side Mode**: Split screen video and chat with instant left/right swapping.
   - **Overlay Mode**: Fullscreen video with semi-transparent floating chat.

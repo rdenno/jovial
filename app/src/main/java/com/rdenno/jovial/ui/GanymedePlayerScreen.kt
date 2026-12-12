@@ -19,8 +19,11 @@ import androidx.annotation.OptIn
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -33,6 +36,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.SpeakerNotesOff
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.SwapVert
@@ -64,6 +68,7 @@ import androidx.core.app.PictureInPictureModeChangedInfo
 import androidx.core.util.Consumer
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -159,22 +164,41 @@ fun GanymedePlayerScreen(
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
-            // Pause for calls / other media, and when headphones are unplugged. CallAwarePlayer
-            // still lets the user start playback during a call
-            .setAudioAttributes(MEDIA_AUDIO_ATTRIBUTES, /* handleAudioFocus = */ true)
+            // Only request audio focus when ignoreAudioFocus is off; CallAwarePlayer also skips
+            // focus during calls and updates this dynamically when toggled in settings
+            .setAudioAttributes(MEDIA_AUDIO_ATTRIBUTES, /* handleAudioFocus = */ !config.ignoreAudioFocus)
             .setHandleAudioBecomingNoisy(true)
             // Keep the CPU and Wi-Fi awake so playback continues with the screen off
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+            .apply {
+                volume = config.playerVolume.coerceIn(0f, 1f)
+            }
     }
 
-    // Playback is started through this wrapper so it also works during a call
-    val player = remember(exoPlayer) { CallAwarePlayer(exoPlayer, context) }
+    // Playback is started through this wrapper so audio focus can be bypassed (background mix or calls)
+    val player = remember(exoPlayer) {
+        CallAwarePlayer(exoPlayer, context, initialIgnoreAudioFocus = config.ignoreAudioFocus)
+    }
+
+    LaunchedEffect(player, config.ignoreAudioFocus) {
+        player.setIgnoreAudioFocus(config.ignoreAudioFocus)
+    }
+
+    LaunchedEffect(exoPlayer, config.playerVolume) {
+        exoPlayer.volume = config.playerVolume.coerceIn(0f, 1f)
+    }
+
+    // Total length for progress sync: the player's once known, else what the server listed
+    fun knownDurationMs(): Long {
+        val playerDuration = exoPlayer.duration
+        return if (playerDuration != C.TIME_UNSET && playerDuration > 0L) playerDuration else vod.duration * 1000L
+    }
 
     // Release the player when leaving the screen
     DisposableEffect(Unit) {
         onDispose {
-            viewModel.savePlaybackPosition(vod.id, exoPlayer.currentPosition)
+            viewModel.syncPlaybackPosition(vod.id, exoPlayer.currentPosition, knownDurationMs(), force = true)
             viewModel.resetChatState()
             exoPlayer.release()
         }
@@ -284,6 +308,10 @@ fun GanymedePlayerScreen(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                // Paused: send the position right away so another device can pick up from here
+                if (!playing) {
+                    viewModel.syncPlaybackPosition(vod.id, exoPlayer.currentPosition, knownDurationMs(), force = true)
+                }
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -350,8 +378,20 @@ fun GanymedePlayerScreen(
         }
     }
 
+    // Push the position when the app goes to the background (playback may continue there)
+    DisposableEffect(activity) {
+        val lifecycle = activity?.lifecycle
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                viewModel.syncPlaybackPosition(vod.id, exoPlayer.currentPosition, knownDurationMs(), force = true)
+            }
+        }
+        lifecycle?.addObserver(observer)
+        onDispose { lifecycle?.removeObserver(observer) }
+    }
+
     fun handleBack() {
-        viewModel.savePlaybackPosition(vod.id, exoPlayer.currentPosition)
+        viewModel.syncPlaybackPosition(vod.id, exoPlayer.currentPosition, knownDurationMs(), force = true)
         onBack()
     }
 
@@ -370,7 +410,14 @@ fun GanymedePlayerScreen(
     }
 
     // Restore saved playback position and start video + chat sync immediately
+    var syncChecked by remember(vod.id) { mutableStateOf(false) }
     LaunchedEffect(vod.id, config.useRenderedChatVideo) {
+        // With sync on, adopt the sync server's position if another device watched further
+        // recently (a 2 s timeout at most; failures are ignored)
+        if (!syncChecked) {
+            syncChecked = true
+            viewModel.refreshProgressFromServer(vod.id)
+        }
         val savedPos = viewModel.getSavedPlaybackPosition(vod.id)
         val startPos = if (savedPos > 3000L && (vod.duration <= 0 || savedPos < (vod.duration * 1000L - 10000L))) {
             savedPos
@@ -413,7 +460,7 @@ fun GanymedePlayerScreen(
                 val nowSec = currentMs / 1000L
                 if (nowSec > 0L && kotlin.math.abs(nowSec - lastSavedSec) >= 5L) {
                     lastSavedSec = nowSec
-                    viewModel.savePlaybackPosition(vod.id, currentMs)
+                    viewModel.syncPlaybackPosition(vod.id, currentMs, knownDurationMs(), force = false)
                 }
             }
             delay(500L)
@@ -440,7 +487,8 @@ fun GanymedePlayerScreen(
         // In portrait, chat always goes above / below the video instead of beside it
         val isPortrait = maxHeight > maxWidth
         val maxVideoHeight = maxHeight * 0.6f
-        val chatFirst = config.chatSide == ChatSide.LEFT
+        // Portrait and landscape remember their own chat position
+        val chatFirst = config.chatSide(isPortrait) == ChatSide.LEFT
 
         // Vertical swipe on the player: up in portrait enters fullscreen, down in landscape leaves it.
         // The player follows the finger; past half the threshold the orientation flips on release.
@@ -489,7 +537,8 @@ fun GanymedePlayerScreen(
                 IconButton(
                     onClick = {
                         viewModel.updateLayout {
-                            it.copy(chatSide = if (it.chatSide == ChatSide.LEFT) ChatSide.RIGHT else ChatSide.LEFT)
+                            val flipped = if (it.chatSide(isPortrait) == ChatSide.LEFT) ChatSide.RIGHT else ChatSide.LEFT
+                            it.withChatSide(isPortrait, flipped)
                         }
                     }
                 ) {
@@ -773,28 +822,72 @@ fun ChatPane(
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
+    // Follow new messages until the user drags the chat; dragging back to the bottom, or the
+    // resume button, follows again
+    var autoScroll by remember { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) autoScroll = false
+        }
+    }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling && !autoScroll && !listState.canScrollForward) autoScroll = true
+        }
+    }
 
     // Auto-scroll to bottom when new messages arrive.
     // Tracking by the last message's ID ensures continuous scrolling even after reaching the 150-message buffer limit.
     val lastMessageId = remember(messages) { messages.lastOrNull()?.id }
-    LaunchedEffect(lastMessageId) {
-        if (messages.isNotEmpty()) {
+    LaunchedEffect(lastMessageId, autoScroll) {
+        if (autoScroll && messages.isNotEmpty()) {
             listState.scrollToItem(messages.size - 1)
         }
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        items(messages, key = { it.id }) { comment ->
-            ChatCommentRow(
-                comment = comment,
-                emoteCatalog = emoteCatalog,
-                emoteImageLoader = emoteImageLoader,
-                fontSizeSp = fontSizeSp
-            )
+    Box(modifier = modifier) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            items(messages, key = { it.id }) { comment ->
+                ChatCommentRow(
+                    comment = comment,
+                    emoteCatalog = emoteCatalog,
+                    emoteImageLoader = emoteImageLoader,
+                    fontSizeSp = fontSizeSp
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = !autoScroll,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)
+        ) {
+            Button(
+                onClick = {
+                    autoScroll = true
+                    scope.launch {
+                        if (messages.isNotEmpty()) listState.scrollToItem(messages.size - 1)
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF9146FF)),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("Resume auto-scroll", color = Color.White, fontSize = 13.sp)
+            }
         }
     }
 }
@@ -952,8 +1045,8 @@ fun LayoutCustomizationCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ChatSide.entries.forEach { side ->
                         FilterChip(
-                            selected = config.chatSide == side,
-                            onClick = { onUpdate { it.copy(chatSide = side) } },
+                            selected = config.chatSide(isPortrait) == side,
+                            onClick = { onUpdate { it.withChatSide(isPortrait, side) } },
                             label = {
                                 Text(
                                     when {
@@ -1006,6 +1099,40 @@ fun LayoutCustomizationCard(
                         valueRange = 0.1f..0.9f
                     )
                 }
+            }
+
+            // Independent in-app volume multiplier (balances Jovial relative to other apps)
+            Text(
+                "Player Volume: ${(config.playerVolume * 100).toInt()}%",
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.LightGray
+            )
+            Slider(
+                value = config.playerVolume,
+                onValueChange = { v -> onUpdate { it.copy(playerVolume = v.coerceIn(0f, 1f)) } },
+                valueRange = 0f..1f
+            )
+
+            // Disable audio focus handling so playback mixes with other apps in the background
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Ignore Audio Focus", color = Color.White, fontSize = 14.sp)
+                    Text(
+                        "Mix with other apps in background (works with TAKE_AUDIO_FOCUS disabled)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.LightGray
+                    )
+                }
+                Switch(
+                    checked = config.ignoreAudioFocus,
+                    onCheckedChange = { ignore ->
+                        onUpdate { it.copy(ignoreAudioFocus = ignore) }
+                    }
+                )
             }
 
             // Optional switch for Ganymede's pre-rendered chat MP4
