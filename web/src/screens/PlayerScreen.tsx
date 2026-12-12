@@ -1,0 +1,347 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useParams, useSearchParams } from 'react-router'
+import { ArrowLeft, Loader2, TriangleAlert, X } from 'lucide-react'
+import { clsx } from 'clsx'
+import { videoUrl } from '../api/ganymede'
+import { useVod } from '../api/hooks'
+import { ChatPanel } from '../components/ChatPanel'
+import { PlayerControls } from '../components/PlayerControls'
+import type { SpriteInfo } from '../components/SeekBar'
+import { SyncIndicator } from '../components/SyncIndicator'
+import { useChat } from '../lib/chat'
+import { useEmotes } from '../lib/emotes'
+import { formatDate, formatDuration } from '../lib/format'
+import { useProgressSync } from '../lib/progress'
+import { CHAT_DEFAULTS, PLAYER_DEFAULTS, loadJson, saveJson, usePersistedState, type ChatSettings, type PlayerPrefs } from '../lib/storage'
+
+const CHAT_KEY = 'jovial.chat'
+const PLAYER_KEY = 'jovial.player'
+const IDLE_MS = 3000
+
+function useMediaQuery(query: string) {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches)
+  useEffect(() => {
+    const mq = window.matchMedia(query)
+    const on = () => setMatches(mq.matches)
+    on()
+    mq.addEventListener('change', on)
+    return () => mq.removeEventListener('change', on)
+  }, [query])
+  return matches
+}
+
+type FsVideo = HTMLVideoElement & { webkitEnterFullscreen?: () => void }
+
+export default function PlayerScreen() {
+  const { vodId } = useParams<{ vodId: string }>()
+  const [search] = useSearchParams()
+  const tParam = search.get('t')
+  const startAt = useMemo(() => {
+    if (tParam === null) return null
+    const n = Number(tParam)
+    return Number.isFinite(n) && n >= 0 ? n : null
+  }, [tParam])
+
+  const vodQuery = useVod(vodId)
+  const vod = vodQuery.data
+  const src = vod ? videoUrl(vod) : ''
+  const ready = !!vod && !!src
+
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const containerRef = useRef<HTMLElement>(null)
+  const [chat, patchChat] = usePersistedState<ChatSettings>(CHAT_KEY, CHAT_DEFAULTS)
+  const stacked = useMediaQuery('(max-width: 767px) and (orientation: portrait)')
+
+  const catalog = useEmotes(vod)
+  const messages = useChat(vodId, videoRef, chat.mode !== 'hidden', ready)
+  const sync = useProgressSync({ vodId: vodId ?? '', videoRef, durationSec: vod?.duration ?? 0, ready, startAt })
+
+  const [paused, setPaused] = useState(true)
+  const [idle, setIdle] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [isFullscreen, setIsFullscreen] = useState(false)
+  const [videoError, setVideoError] = useState<string | null>(null)
+  const idleTimer = useRef<number | undefined>(undefined)
+
+  useEffect(() => {
+    document.title = vod ? `${vod.title} · Jovial` : 'Jovial'
+    return () => {
+      document.title = 'Jovial'
+    }
+  }, [vod])
+
+  // Volume is remembered across videos and devices' sessions (localStorage).
+  useEffect(() => {
+    const v = videoRef.current
+    if (!v || !ready) return
+    const prefs = loadJson<PlayerPrefs>(PLAYER_KEY, PLAYER_DEFAULTS)
+    v.volume = Math.min(1, Math.max(0, prefs.volume))
+    v.muted = prefs.muted
+    const onVol = () => saveJson(PLAYER_KEY, { volume: v.volume, muted: v.muted })
+    const onPlay = () => setPaused(false)
+    const onPause = () => setPaused(true)
+    v.addEventListener('volumechange', onVol)
+    v.addEventListener('play', onPlay)
+    v.addEventListener('pause', onPause)
+    return () => {
+      v.removeEventListener('volumechange', onVol)
+      v.removeEventListener('play', onPlay)
+      v.removeEventListener('pause', onPause)
+    }
+  }, [ready])
+
+  // Fullscreen applies to the whole container so chat stays visible.
+  useEffect(() => {
+    const on = () => setIsFullscreen(document.fullscreenElement === containerRef.current)
+    document.addEventListener('fullscreenchange', on)
+    return () => document.removeEventListener('fullscreenchange', on)
+  }, [])
+
+  const toggleFullscreen = useCallback(() => {
+    const el = containerRef.current
+    if (!el) return
+    if (document.fullscreenElement) void document.exitFullscreen()
+    else if (el.requestFullscreen) void el.requestFullscreen().catch(() => {})
+    else (videoRef.current as FsVideo | null)?.webkitEnterFullscreen?.() // iPhone Safari: video only
+  }, [])
+
+  const cycleChat = useCallback(() => {
+    patchChat({ mode: chat.mode === 'side' ? 'overlay' : chat.mode === 'overlay' ? 'hidden' : 'side' })
+  }, [chat.mode, patchChat])
+
+  // Keyboard
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return
+      if (e.ctrlKey || e.metaKey || e.altKey) return
+      const v = videoRef.current
+      if (!v) return
+      const seek = (d: number) => {
+        const max = Number.isFinite(v.duration) ? v.duration : Infinity
+        v.currentTime = Math.min(max, Math.max(0, v.currentTime + d))
+      }
+      let handled = true
+      switch (e.key) {
+        case ' ':
+        case 'k':
+        case 'K':
+          if (v.paused) void v.play().catch(() => {})
+          else v.pause()
+          break
+        case 'j':
+        case 'J':
+          seek(-10)
+          break
+        case 'l':
+        case 'L':
+          seek(10)
+          break
+        case 'ArrowLeft':
+          seek(-5)
+          break
+        case 'ArrowRight':
+          seek(5)
+          break
+        case 'ArrowUp':
+          v.volume = Math.min(1, v.volume + 0.05)
+          v.muted = false
+          break
+        case 'ArrowDown':
+          v.volume = Math.max(0, v.volume - 0.05)
+          break
+        case 'f':
+        case 'F':
+          toggleFullscreen()
+          break
+        case 'c':
+        case 'C':
+          cycleChat()
+          break
+        case 'm':
+        case 'M':
+          v.muted = !v.muted
+          break
+        default:
+          handled = false
+      }
+      if (handled) {
+        e.preventDefault()
+        wake()
+      }
+    }
+    const onKeyUp = (e: KeyboardEvent) => {
+      // Stop a focused button from also "clicking" on Space release.
+      if (e.key === ' ' && (e.target as HTMLElement | null)?.tagName === 'BUTTON') e.preventDefault()
+    }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('keyup', onKeyUp)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keyup', onKeyUp)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [toggleFullscreen, cycleChat])
+
+  const wake = () => {
+    setIdle(false)
+    window.clearTimeout(idleTimer.current)
+    idleTimer.current = window.setTimeout(() => setIdle(true), IDLE_MS)
+  }
+  useEffect(() => () => window.clearTimeout(idleTimer.current), [])
+
+  const lastPointer = useRef<string>('mouse')
+  const controlsVisible = !idle || paused || menuOpen
+
+  const sprites = useMemo<SpriteInfo | null>(() => {
+    if (!vod?.sprite_thumbnails_enabled || !vod.sprite_thumbnails_images?.length) return null
+    const { sprite_thumbnails_interval: interval, sprite_thumbnails_width: width, sprite_thumbnails_height: height } = vod
+    const rows = vod.sprite_thumbnails_rows
+    const columns = vod.sprite_thumbnails_columns
+    if (!interval || !width || !height || !rows || !columns) return null
+    return { images: vod.sprite_thumbnails_images, interval, width, height, rows, columns }
+  }, [vod])
+
+  if (vodQuery.isPending) {
+    return (
+      <div className="grid place-items-center py-32">
+        <Loader2 className="size-6 animate-spin text-accent" />
+      </div>
+    )
+  }
+  if (vodQuery.isError || !vod) {
+    return (
+      <div className="mx-auto max-w-md py-24 text-center">
+        <TriangleAlert className="mx-auto mb-2 size-6 text-red-400" />
+        <p className="text-sm text-muted">Could not load this video.</p>
+        <Link to="/" className="mt-3 inline-block text-accent underline">
+          Back to the library
+        </Link>
+      </div>
+    )
+  }
+
+  const channel = vod.edges?.channel
+  const chatSide = chat.mode === 'side'
+
+  return (
+    <div className="mx-auto max-w-[2000px] px-0 sm:px-3 sm:py-3">
+      <section
+        ref={containerRef}
+        className={clsx(
+          'relative flex overflow-hidden bg-black text-white sm:rounded-xl',
+          stacked ? 'flex-col' : chat.side === 'left' ? 'flex-row-reverse' : 'flex-row',
+          isFullscreen ? 'h-dvh w-screen rounded-none' : stacked ? '' : 'h-[calc(100dvh-8.5rem)] min-h-[320px]',
+          idle && !paused && 'cursor-none',
+        )}
+        onPointerMove={wake}
+        onPointerDown={(e) => {
+          lastPointer.current = e.pointerType
+          wake()
+        }}
+      >
+        <div className={clsx('relative min-w-0 flex-1 bg-black', stacked && 'aspect-video flex-none')}>
+          <video
+            ref={videoRef}
+            src={src}
+            playsInline
+            preload="metadata"
+            className="absolute inset-0 size-full bg-black object-contain"
+            onClick={() => {
+              const v = videoRef.current
+              if (!v) return
+              // On touch, the first tap only reveals the controls.
+              if (lastPointer.current === 'touch' && idle && !v.paused) return
+              if (v.paused) void v.play().catch(() => {})
+              else v.pause()
+            }}
+            onDoubleClick={toggleFullscreen}
+            onError={() => setVideoError(videoRef.current?.error?.message || 'This video could not be played.')}
+            onPlaying={() => setVideoError(null)}
+          />
+
+          {chat.mode === 'overlay' && (
+            <ChatPanel
+              variant="overlay"
+              messages={messages}
+              catalog={catalog}
+              fontPx={chat.fontPx}
+              opacity={chat.opacity}
+              className={clsx('absolute bottom-14 top-0 z-10', chat.side === 'left' ? 'left-0' : 'right-0')}
+              style={{ width: `${chat.widthPct}%`, minWidth: 200 }}
+            />
+          )}
+
+          {videoError && (
+            <div className="absolute inset-0 z-10 grid place-items-center bg-black/70 p-6 text-center">
+              <div>
+                <TriangleAlert className="mx-auto mb-2 size-6 text-red-400" />
+                <p className="text-sm">{videoError}</p>
+                <p className="mt-1 text-xs text-white/60">If you were signed out, reload the page.</p>
+              </div>
+            </div>
+          )}
+
+          {sync.resumedAtSec !== null && (
+            <div className="absolute left-3 top-3 z-20 flex items-center gap-3 rounded-lg bg-black/80 px-3 py-2 text-sm backdrop-blur">
+              <span>Resumed at {formatDuration(sync.resumedAtSec)}</span>
+              <button onClick={sync.startOver} className="font-semibold text-accent hover:underline">
+                Start over
+              </button>
+              <button aria-label="Dismiss" onClick={sync.dismissResume} className="text-white/60 hover:text-white">
+                <X className="size-4" />
+              </button>
+            </div>
+          )}
+
+          <PlayerControls
+            videoRef={videoRef}
+            ready={ready}
+            fallbackDuration={vod.duration}
+            sprites={sprites}
+            chat={chat}
+            onChat={patchChat}
+            isFullscreen={isFullscreen}
+            onToggleFullscreen={toggleFullscreen}
+            visible={controlsVisible}
+            onMenuOpen={setMenuOpen}
+          />
+        </div>
+
+        {chatSide && (
+          <ChatPanel
+            variant="side"
+            messages={messages}
+            catalog={catalog}
+            fontPx={chat.fontPx}
+            opacity={chat.opacity}
+            className={clsx(
+              stacked ? 'h-[45dvh] w-full border-t' : chat.side === 'left' ? 'border-r' : 'border-l',
+              stacked && isFullscreen && 'h-auto flex-1',
+            )}
+            style={stacked ? undefined : { width: `${chat.widthPct}%`, minWidth: 240, flex: 'none' }}
+          />
+        )}
+      </section>
+
+      <div className="px-3 py-4 sm:px-1">
+        <div className="flex items-start gap-3">
+          <Link to="/" aria-label="Back to library" className="mt-0.5 rounded-lg p-1.5 text-muted hover:bg-surface hover:text-white">
+            <ArrowLeft className="size-5" />
+          </Link>
+          <div className="min-w-0 flex-1">
+            <h1 className="text-lg font-semibold leading-snug">{vod.title}</h1>
+            <p className="mt-1 text-sm text-muted">
+              <span className="text-accent">{channel?.display_name}</span>
+              {' · '}
+              {formatDate(vod.streamed_at ?? vod.created_at)}
+              {vod.duration > 0 && <> · {formatDuration(vod.duration)}</>}
+              {vod.resolution && <> · {vod.resolution}</>}
+            </p>
+          </div>
+          <SyncIndicator status={sync.status} />
+        </div>
+      </div>
+    </div>
+  )
+}
