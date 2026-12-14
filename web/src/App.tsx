@@ -4,6 +4,7 @@ import { ToastProvider } from './lib/toast'
 import { SessionExpired } from './components/SessionExpired'
 import LibraryScreen from './screens/LibraryScreen'
 import PlayerScreen from './screens/PlayerScreen'
+import YoutubePlayerScreen from './screens/YoutubePlayerScreen'
 
 export default function App() {
   const expired = useSessionExpired()
@@ -20,6 +21,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<LibraryScreen />} />
           <Route path="/watch/:vodId" element={<PlayerScreen />} />
+          <Route path="/watch/youtube/:videoId" element={<YoutubePlayerScreen />} />
           <Route
             path="*"
             element={

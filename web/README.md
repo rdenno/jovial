@@ -15,6 +15,16 @@ Vite 6, strict TypeScript 5.7.
   progress bars and "Resume at". Filters live in the query string (`?channel=<id>&q=<text>`).
   Ganymede's paginate endpoint has no filter parameters, so filtering is client-side; while a filter is active the
   remaining pages load automatically so the whole archive is searched.
+- **YouTube** (needs jovial-server with `YOUTUBE_ROOT`; the tab appears only when `/sync/v1/capabilities` has
+  `youtube: true`): the library gets "Twitch" / "YouTube" tabs (`/?source=youtube`, the last tab is remembered in
+  `localStorage`). The YouTube tab has channel chips with counts, title search and "Load more" / infinite scroll,
+  all done by the server (`/sync/v1/sources/youtube/channels` and `/videos?channel=&q=&limit=&offset=`). Cards show
+  thumbnail (`/media/youtube/<thumbPath>`), channel, relative date, duration and a progress bar. The same menu offers
+  Mark watched / unwatched, and Delete when `youtubeDelete` is true (`DELETE /sync/v1/vods/youtube/<id>`).
+  Player route: `/watch/youtube/:videoId` (optional `?t=`): same controls, quality selector (Native plays
+  `/media/youtube/<mediaPath>` directly, no MSE; 360p / Audio use `/hls/youtube/<mediaPath>/<q>/index.m3u8`),
+  resume and sync with key `youtube:<id>`, no chat. Below the video: title, channel, date, chapters (ticks on the
+  seek bar plus jump buttons) and a collapsible description with clickable links.
 - **Quality** (player controls): **Native** (default for every video, labelled with Ganymede's resolution, e.g.
   "Native (720p60)"), **360p** and **Audio only**. The lower qualities are jovial-server's on-demand HLS transcodes
   at `/hls/<path>/<quality>/index.m3u8`, played with hls.js (loaded only when picked; Safari without MSE plays HLS
@@ -56,6 +66,8 @@ The dev server proxies the same paths the production proxy serves:
 | `/api`    | `http://localhost:4800`   | `JOVIAL_GANYMEDE_URL` |
 | `/data`   | same as `/api`            | `JOVIAL_GANYMEDE_URL` |
 | `/sync`   | `http://localhost:4810`, prefix stripped | `JOVIAL_SYNC_URL` |
+| `/media/youtube` | `http://localhost:4810/v1/media/youtube` | `JOVIAL_SYNC_URL` |
+| `/hls/youtube`   | `http://localhost:4810/v1/hls/youtube`   | `JOVIAL_SYNC_URL` |
 | `/media`  | `http://localhost:4810/v1/media/ganymede` | `JOVIAL_SYNC_URL` |
 | `/hls`    | `http://localhost:4810/v1/hls/ganymede` | `JOVIAL_SYNC_URL` |
 
@@ -89,6 +101,8 @@ authenticated the browser:
 - `/sync/...` is proxied to jovial-server with the `/sync` prefix stripped
   (`/sync/v1/progress` becomes `/v1/progress`), and the proxy injects `Authorization: Bearer <token>`.
   The browser sends no Authorization header. `sendBeacon` uses POST with a `text/plain` body, which the server accepts.
+- `/media/youtube/...` and `/hls/youtube/...` go to `/v1/media/youtube/` and `/v1/hls/youtube/` (declare them before
+  `/media/` and `/hls/`; with nginx `^~` prefix locations the longest prefix wins).
 - `/media/...` is proxied to jovial-server `/v1/media/ganymede/...` and `/hls/...` to `/v1/hls/ganymede/...`, both
   with the token injected. Give `/hls/` a read timeout of a minute or more: the first segment after a seek waits
   for ffmpeg.
@@ -102,6 +116,15 @@ location /data/ { proxy_pass http://ganymede:4800; }
 location /sync/ {
     proxy_pass http://jovial-server:4810/;            # trailing slash strips /sync
     proxy_set_header Authorization "Bearer <token>";
+}
+location /media/youtube/ {                     # must come before /media/
+    proxy_pass http://jovial-server:4810/v1/media/youtube/;
+    proxy_set_header Authorization "Bearer <token>";
+}
+location /hls/youtube/ {                       # must come before /hls/
+    proxy_pass http://jovial-server:4810/v1/hls/youtube/;
+    proxy_set_header Authorization "Bearer <token>";
+    proxy_read_timeout 120s;
 }
 location /media/ {
     proxy_pass http://jovial-server:4810/v1/media/ganymede/;

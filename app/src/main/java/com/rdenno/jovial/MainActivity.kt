@@ -44,10 +44,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.rdenno.jovial.network.GanymedeVod
+import com.rdenno.jovial.network.YoutubeVideo
 import com.rdenno.jovial.ui.GanymedePlayerScreen
 import com.rdenno.jovial.ui.PREF_SYNC_TOKEN
 import com.rdenno.jovial.ui.PREF_SYNC_URL
 import com.rdenno.jovial.ui.PlayerViewModel
+import com.rdenno.jovial.ui.YoutubeBrowserScreen
 
 private const val PREFS_NAME = "jovial_prefs"
 private const val KEY_SERVER_URL = "server_url"
@@ -82,6 +84,10 @@ fun JovialApp(viewModel: PlayerViewModel = viewModel()) {
     }
 
     var selectedVod by remember { mutableStateOf<GanymedeVod?>(null) }
+    // A YouTube video from the sync server's library, played by the same player screen
+    var selectedYoutube by remember { mutableStateOf<YoutubeVideo?>(null) }
+    // Library tab: 0 = Twitch (Ganymede), 1 = YouTube (only when the sync server has it)
+    var libraryTab by remember { mutableStateOf(0) }
     var serverUrlInput by remember {
         mutableStateOf(prefs.getString(KEY_SERVER_URL, "http://192.168.1.100:4000") ?: "http://192.168.1.100:4000")
     }
@@ -141,7 +147,15 @@ fun JovialApp(viewModel: PlayerViewModel = viewModel()) {
         )
     }
 
-    if (selectedVod != null) {
+    val youtubeVideo = selectedYoutube
+    if (youtubeVideo != null) {
+        GanymedePlayerScreen(
+            vod = remember(youtubeVideo.id) { youtubeVideo.toPlayerVod() },
+            viewModel = viewModel,
+            onBack = { selectedYoutube = null },
+            youtube = youtubeVideo
+        )
+    } else if (selectedVod != null) {
         GanymedePlayerScreen(
             vod = selectedVod!!,
             viewModel = viewModel,
@@ -165,19 +179,46 @@ fun JovialApp(viewModel: PlayerViewModel = viewModel()) {
                     onConnect = { triggerConnect() }
                 )
             } else {
-                VodBrowserScreen(
-                    serverUrl = viewModel.serverUrl,
-                    vods = vods,
-                    savedProgress = savedProgress,
-                    isRefreshing = isConnecting,
-                    connectionError = connectionError,
-                    onRefresh = { viewModel.fetchVods() },
-                    onChangeServer = { viewModel.disconnect() },
-                    onSelectVod = { selectedVod = it },
-                    canDelete = capabilities?.delete == true,
-                    onMarkWatched = { vod, watched -> viewModel.markWatched(vod, watched) },
-                    onDeleteVod = { vod, onDone -> viewModel.deleteVod(vod, onDone) }
-                )
+                val youtubeEnabled = capabilities?.youtube == true
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (youtubeEnabled) {
+                        TabRow(selectedTabIndex = if (libraryTab == 1) 1 else 0) {
+                            Tab(
+                                selected = libraryTab != 1,
+                                onClick = { libraryTab = 0 },
+                                text = { Text("Twitch") }
+                            )
+                            Tab(
+                                selected = libraryTab == 1,
+                                onClick = { libraryTab = 1 },
+                                text = { Text("YouTube") }
+                            )
+                        }
+                    }
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        if (youtubeEnabled && libraryTab == 1) {
+                            YoutubeBrowserScreen(
+                                viewModel = viewModel,
+                                canDelete = capabilities?.youtubeDelete == true,
+                                onSelectVideo = { selectedYoutube = it }
+                            )
+                        } else {
+                            VodBrowserScreen(
+                                serverUrl = viewModel.serverUrl,
+                                vods = vods,
+                                savedProgress = savedProgress,
+                                isRefreshing = isConnecting,
+                                connectionError = connectionError,
+                                onRefresh = { viewModel.fetchVods() },
+                                onChangeServer = { viewModel.disconnect() },
+                                onSelectVod = { selectedVod = it },
+                                canDelete = capabilities?.delete == true,
+                                onMarkWatched = { vod, watched -> viewModel.markWatched(vod, watched) },
+                                onDeleteVod = { vod, onDone -> viewModel.deleteVod(vod, onDone) }
+                            )
+                        }
+                    }
+                }
             }
         }
     }

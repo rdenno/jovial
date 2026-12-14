@@ -29,8 +29,71 @@ data class SyncCapabilities(
     val delete: Boolean = false,
     val media: Boolean = false,
     /** Lower qualities the server can transcode to on demand, e.g. "360p" and "audio". */
-    val qualities: List<String> = emptyList()
+    val qualities: List<String> = emptyList(),
+    /** The server has a YouTube library (YOUTUBE_ROOT is set). */
+    val youtube: Boolean = false,
+    /** Deleting YouTube videos is switched on (YOUTUBE_DELETE=1). */
+    val youtubeDelete: Boolean = false
 )
+
+/** A YouTube channel in the sync server's library, from GET /v1/sources/youtube/channels. */
+data class YoutubeChannel(
+    val id: String,
+    val name: String,
+    val videoCount: Int,
+    val latestPublishedAt: Long
+)
+
+/** One YouTube video in the sync server's library (see docs/sync-api.md). */
+data class YoutubeVideo(
+    val id: String,
+    val title: String,
+    val channelId: String,
+    val channel: String,
+    val publishedAt: Long,
+    /** "YYYY-MM-DD" */
+    val uploadDate: String,
+    val durationSec: Int,
+    val width: Int,
+    val height: Int,
+    /** Path under the server's YouTube root, URL-encoded per segment by the server. */
+    val mediaPath: String,
+    val thumbPath: String?
+) {
+    /** The key this video's watch progress is stored under, locally and on the sync server. */
+    val progressId: String get() = "$YOUTUBE_ID_PREFIX$id"
+
+    /**
+     * A Ganymede-shaped stand-in so the existing player screen and watch-progress code can be
+     * reused. Its id is [progressId]; the video and thumbnail URLs come from the sync server, not
+     * from this object.
+     */
+    fun toPlayerVod(): GanymedeVod = GanymedeVod(
+        id = progressId,
+        title = title,
+        duration = durationSec,
+        resolution = if (height > 0) "${height}p" else null,
+        edges = VodEdges(channel = GanymedeChannel(displayName = channel))
+    )
+}
+
+/** Local progress ids of YouTube videos start with this (it is also the sync key prefix). */
+const val YOUTUBE_ID_PREFIX = "youtube:"
+
+/** One page of YouTube videos plus the total number matching the filter. */
+data class YoutubePage(val items: List<YoutubeVideo>, val total: Int)
+
+// The server sends paths already encoded per segment; decoding first makes this safe either way
+private fun encodeSyncPath(path: String): String =
+    path.trim('/').split("/").joinToString("/") { Uri.encode(Uri.decode(it)) }
+
+/** The video file of a YouTube video, served by the sync server (needs the Bearer token). */
+fun youtubeMediaUrl(syncBaseUrl: String, mediaPath: String): String =
+    "${syncBaseUrl.trimEnd('/')}/v1/media/youtube/${encodeSyncPath(mediaPath)}"
+
+/** The HLS playlist of a YouTube video at a lower quality ("360p" or "audio"). */
+fun youtubeHlsUrl(syncBaseUrl: String, mediaPath: String, quality: String): String =
+    "${syncBaseUrl.trimEnd('/')}/v1/hls/youtube/${encodeSyncPath(mediaPath)}/${Uri.encode(quality)}/index.m3u8"
 
 /** Outcome of asking the sync server to delete a video. */
 sealed class DeleteResult {
@@ -81,9 +144,9 @@ class SyncApi(baseUrl: String, private val token: String) {
         }
     }
 
-    /** Every Ganymede progress item on the server, or null if they couldn't be fetched. */
-    suspend fun fetchAll(): List<SyncItem>? = guarded<List<SyncItem>>("fetch all") {
-        client.newCall(request("/v1/progress?prefix=ganymede:").get().build()).execute().use { resp ->
+    /** Every progress item whose key starts with [prefix], or null if they couldn't be fetched. */
+    suspend fun fetchAll(prefix: String = "ganymede:"): List<SyncItem>? = guarded<List<SyncItem>>("fetch all") {
+        client.newCall(request("/v1/progress?prefix=" + Uri.encode(prefix)).get().build()).execute().use { resp ->
             if (!resp.isSuccessful) {
                 Log.w(TAG, "Sync fetch all: HTTP ${resp.code}")
                 return@use null
@@ -149,19 +212,26 @@ class SyncApi(baseUrl: String, private val token: String) {
                 media = obj.optBoolean("media", false),
                 qualities = if (qualities == null) emptyList() else {
                     (0 until qualities.length()).mapNotNull { qualities.optString(it).ifBlank { null } }
-                }
+                },
+                youtube = obj.optBoolean("youtube", false),
+                youtubeDelete = obj.optBoolean("youtubeDelete", false)
             )
         }
     }
 
     /** Asks the server to delete a Ganymede video (files and synced progress). Never throws. */
-    suspend fun deleteVod(id: String): DeleteResult = withContext(Dispatchers.IO) {
+    suspend fun deleteVod(id: String): DeleteResult = deletePath("/v1/vods/ganymede/" + Uri.encode(id))
+
+    /** Asks the server to delete a YouTube video (its files and synced progress). Never throws. */
+    suspend fun deleteYoutubeVideo(id: String): DeleteResult = deletePath("/v1/vods/youtube/" + Uri.encode(id))
+
+    private suspend fun deletePath(path: String): DeleteResult = withContext(Dispatchers.IO) {
         try {
             val deleteClient = client.newBuilder()
                 .callTimeout(20, TimeUnit.SECONDS)
                 .readTimeout(20, TimeUnit.SECONDS)
                 .build()
-            val req = request("/v1/vods/ganymede/" + Uri.encode(id)).delete().build()
+            val req = request(path).delete().build()
             deleteClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 val errorCode = runCatching { JSONObject(body).optString("error", "") }.getOrDefault("")
@@ -186,6 +256,75 @@ class SyncApi(baseUrl: String, private val token: String) {
             Log.w(TAG, "Sync delete failed: ${e.javaClass.simpleName}: ${e.message.orEmpty()}")
             DeleteResult.Error("Could not reach the sync server (${e.message ?: e.javaClass.simpleName})")
         }
+    }
+
+    /** The YouTube channels in the library, newest upload first, or null if they couldn't be fetched. */
+    suspend fun fetchYoutubeChannels(): List<YoutubeChannel>? = guarded<List<YoutubeChannel>>("youtube channels") {
+        client.newCall(request("/v1/sources/youtube/channels").get().build()).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                Log.w(TAG, "Sync youtube channels: HTTP ${resp.code}")
+                return@use null
+            }
+            val body = resp.body?.string() ?: return@use null
+            val array = JSONObject(body).optJSONArray("items") ?: return@use null
+            val channels = mutableListOf<YoutubeChannel>()
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "")
+                if (id.isBlank()) continue
+                channels.add(
+                    YoutubeChannel(
+                        id = id,
+                        name = obj.optString("name", "").ifBlank { id },
+                        videoCount = obj.optInt("videoCount", 0),
+                        latestPublishedAt = obj.optLong("latestPublishedAt", 0L)
+                    )
+                )
+            }
+            channels
+        }
+    }
+
+    /** One page of YouTube videos, newest first, or null if it couldn't be fetched. */
+    suspend fun fetchYoutubeVideos(channel: String?, query: String, limit: Int, offset: Int): YoutubePage? =
+        guarded<YoutubePage>("youtube videos") {
+            val path = StringBuilder("/v1/sources/youtube/videos?limit=$limit&offset=$offset")
+            if (!channel.isNullOrBlank()) path.append("&channel=").append(Uri.encode(channel))
+            if (query.isNotBlank()) path.append("&q=").append(Uri.encode(query.trim()))
+            client.newCall(request(path.toString()).get().build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    Log.w(TAG, "Sync youtube videos: HTTP ${resp.code}")
+                    return@use null
+                }
+                val body = resp.body?.string() ?: return@use null
+                val json = JSONObject(body)
+                val array = json.optJSONArray("items") ?: return@use null
+                val videos = mutableListOf<YoutubeVideo>()
+                for (i in 0 until array.length()) {
+                    parseYoutubeVideo(array.optJSONObject(i))?.let { videos.add(it) }
+                }
+                YoutubePage(items = videos, total = json.optInt("total", videos.size))
+            }
+        }
+
+    private fun parseYoutubeVideo(obj: JSONObject?): YoutubeVideo? {
+        if (obj == null) return null
+        val id = obj.optString("id", "")
+        val mediaPath = obj.optString("mediaPath", "")
+        if (id.isBlank() || mediaPath.isBlank()) return null
+        return YoutubeVideo(
+            id = id,
+            title = obj.optString("title", "").ifBlank { id },
+            channelId = obj.optString("channelId", ""),
+            channel = obj.optString("channel", ""),
+            publishedAt = obj.optLong("publishedAt", 0L),
+            uploadDate = obj.optString("uploadDate", ""),
+            durationSec = obj.optInt("durationSec", 0),
+            width = obj.optInt("width", 0),
+            height = obj.optInt("height", 0),
+            mediaPath = mediaPath,
+            thumbPath = if (obj.isNull("thumbPath")) null else obj.optString("thumbPath", "").ifBlank { null }
+        )
     }
 
     private fun parseItem(obj: JSONObject?): SyncItem? {

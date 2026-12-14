@@ -11,6 +11,11 @@ import com.rdenno.jovial.network.GanymedeVod
 import com.rdenno.jovial.network.SyncApi
 import com.rdenno.jovial.network.SyncCapabilities
 import com.rdenno.jovial.network.SyncItem
+import com.rdenno.jovial.network.YOUTUBE_ID_PREFIX
+import com.rdenno.jovial.network.YoutubeChannel
+import com.rdenno.jovial.network.YoutubeVideo
+import com.rdenno.jovial.network.youtubeHlsUrl
+import com.rdenno.jovial.network.youtubeMediaUrl
 import com.rdenno.jovial.network.ThirdPartyEmoteFetcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -56,6 +61,11 @@ private const val PROGRESS_TS_PREFIX = "progress_ts_"
 private const val PROGRESS_DUR_PREFIX = "progress_dur_"
 private const val PUSH_INTERVAL_MS = 15_000L
 private const val SINGLE_FETCH_TIMEOUT_MS = 2_500L
+private const val YOUTUBE_PAGE_SIZE = 48
+
+/** The key a video's progress has on the sync server: YouTube ids already carry their prefix. */
+private fun syncKeyFor(id: String): String =
+    if (id.startsWith(YOUTUBE_ID_PREFIX)) id else SYNC_KEY_PREFIX + id
 
 enum class ChatDisplayMode {
     HIDDEN,
@@ -134,6 +144,30 @@ class PlayerViewModel : ViewModel() {
     // What the sync server supports; null while sync is off or the server hasn't answered
     private val _capabilities = MutableStateFlow<SyncCapabilities?>(null)
     val capabilities: StateFlow<SyncCapabilities?> = _capabilities.asStateFlow()
+
+    // YouTube library from the sync server (only used when capabilities.youtube is true)
+    private val _youtubeChannels = MutableStateFlow<List<YoutubeChannel>>(emptyList())
+    val youtubeChannels: StateFlow<List<YoutubeChannel>> = _youtubeChannels.asStateFlow()
+
+    private val _youtubeVideos = MutableStateFlow<List<YoutubeVideo>>(emptyList())
+    val youtubeVideos: StateFlow<List<YoutubeVideo>> = _youtubeVideos.asStateFlow()
+
+    private val _youtubeTotal = MutableStateFlow(0)
+    val youtubeTotal: StateFlow<Int> = _youtubeTotal.asStateFlow()
+
+    private val _youtubeLoading = MutableStateFlow(false)
+    val youtubeLoading: StateFlow<Boolean> = _youtubeLoading.asStateFlow()
+
+    private val _youtubeError = MutableStateFlow<String?>(null)
+    val youtubeError: StateFlow<String?> = _youtubeError.asStateFlow()
+
+    // Selected channel id (null = all channels) and the title search text
+    private val _youtubeChannel = MutableStateFlow<String?>(null)
+    val youtubeChannel: StateFlow<String?> = _youtubeChannel.asStateFlow()
+
+    private var youtubeQuery: String = ""
+    private var youtubeJob: Job? = null
+    private var youtubeLoadedOnce = false
 
     // One-shot messages for the UI (shown as a toast)
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -267,6 +301,7 @@ class PlayerViewModel : ViewModel() {
         if (syncApi != null && syncConfig == (url to token)) return
         syncConfig = url to token
         _capabilities.value = null
+        resetYoutube()
         syncApi = if (url.isBlank()) null else runCatching { SyncApi(url, token) }.getOrNull()
     }
 
@@ -292,7 +327,7 @@ class PlayerViewModel : ViewModel() {
         }
         val duration = prefs.getLong("$PROGRESS_DUR_PREFIX$vodId", 0L)
         val item = SyncItem(
-            key = SYNC_KEY_PREFIX + vodId,
+            key = syncKeyFor(vodId),
             positionMs = position,
             durationMs = if (duration > 0L) duration else null,
             watched = duration > 0L && position * 100 >= duration * 95,
@@ -353,11 +388,19 @@ class PlayerViewModel : ViewModel() {
      * HTTP client for the player: the shared media client, plus the sync token on requests to the
      * sync server (its transcoded qualities). Ganymede requests are left untouched.
      */
-    fun mediaHttpClient(): OkHttpClient {
+    fun mediaHttpClient(): OkHttpClient = withSyncAuth(GanymedeApi.mediaClient)
+
+    /** The API client (Ganymede key) that also sends the sync token to the sync server: lock-screen artwork. */
+    fun artworkHttpClient(): OkHttpClient = withSyncAuth(GanymedeApi.activeClient)
+
+    /** The sync token, for image requests to the sync server (YouTube thumbnails). */
+    val syncToken: String get() = syncConfig.second
+
+    private fun withSyncAuth(client: OkHttpClient): OkHttpClient {
         val (base, token) = syncConfig
-        if (base.isBlank() || token.isBlank()) return GanymedeApi.mediaClient
-        val syncUrl = base.toHttpUrlOrNull() ?: return GanymedeApi.mediaClient
-        return GanymedeApi.mediaClient.newBuilder()
+        if (base.isBlank() || token.isBlank()) return client
+        val syncUrl = base.toHttpUrlOrNull() ?: return client
+        return client.newBuilder()
             .addInterceptor { chain ->
                 val request = chain.request()
                 val url = request.url
@@ -430,21 +473,27 @@ class PlayerViewModel : ViewModel() {
      * Marks a video watched (position set to its full length) or unwatched (position 0), and
      * sends that to the sync server if sync is on.
      */
-    fun markWatched(vod: GanymedeVod, watched: Boolean) {
+    fun markWatched(vod: GanymedeVod, watched: Boolean) = markWatchedById(vod.id, vod.duration, watched)
+
+    /** Same for a YouTube video (its progress id is "youtube:<id>"). */
+    fun markYoutubeWatched(video: YoutubeVideo, watched: Boolean) =
+        markWatchedById(video.progressId, video.durationSec, watched)
+
+    private fun markWatchedById(id: String, durationSec: Int, watched: Boolean) {
         val prefs = sharedPrefs ?: return
-        val durationMs = vod.duration * 1000L
+        val durationMs = durationSec * 1000L
         val position = if (watched) durationMs else 0L
         if (watched && durationMs <= 0L) return
         val editor = prefs.edit()
-            .putLong("progress_${vod.id}", position)
-            .putLong("$PROGRESS_TS_PREFIX${vod.id}", System.currentTimeMillis())
-        if (durationMs > 0L) editor.putLong("$PROGRESS_DUR_PREFIX${vod.id}", durationMs)
+            .putLong("progress_$id", position)
+            .putLong("$PROGRESS_TS_PREFIX$id", System.currentTimeMillis())
+        if (durationMs > 0L) editor.putLong("$PROGRESS_DUR_PREFIX$id", durationMs)
         editor.apply()
-        _savedProgress.update { it + (vod.id to position) }
+        _savedProgress.update { it + (id to position) }
         if (syncApi != null) {
-            setDirty(vod.id, true)
+            setDirty(id, true)
             viewModelScope.launch {
-                if (pushOne(vod.id)) flushDirty()
+                if (pushOne(id)) flushDirty()
             }
         }
     }
@@ -455,6 +504,9 @@ class PlayerViewModel : ViewModel() {
         viewModelScope.launch {
             val items = runCatching { sync.fetchAll() }.getOrNull() ?: return@launch
             applyRemoteProgress(items)
+            // YouTube progress is only on servers with a YouTube library; ignore it if that fails
+            val youtubeItems = runCatching { sync.fetchAll(YOUTUBE_ID_PREFIX) }.getOrNull()
+            if (youtubeItems != null) applyRemoteProgress(youtubeItems)
             flushDirty()
         }
     }
@@ -463,7 +515,7 @@ class PlayerViewModel : ViewModel() {
     suspend fun refreshProgressFromServer(vodId: String) {
         val sync = syncApi ?: return
         val item = runCatching {
-            withTimeoutOrNull(SINGLE_FETCH_TIMEOUT_MS) { sync.fetchOne(SYNC_KEY_PREFIX + vodId) }
+            withTimeoutOrNull(SINGLE_FETCH_TIMEOUT_MS) { sync.fetchOne(syncKeyFor(vodId)) }
         }.getOrNull() ?: return
         applyRemoteProgress(listOf(item))
     }
@@ -473,9 +525,14 @@ class PlayerViewModel : ViewModel() {
         val editor = prefs.edit()
         val updates = mutableMapOf<String, Long>()
         for (item in items) {
-            if (!item.key.startsWith(SYNC_KEY_PREFIX) || item.updatedAt <= 0L) continue
-            val vodId = item.key.removePrefix(SYNC_KEY_PREFIX)
-            if (vodId.isBlank()) continue
+            if (item.updatedAt <= 0L) continue
+            // Ganymede keys are "ganymede:<id>" locally "<id>"; YouTube keys stay "youtube:<id>"
+            val vodId = when {
+                item.key.startsWith(SYNC_KEY_PREFIX) -> item.key.removePrefix(SYNC_KEY_PREFIX)
+                item.key.startsWith(YOUTUBE_ID_PREFIX) -> item.key
+                else -> continue
+            }
+            if (vodId.isBlank() || vodId == YOUTUBE_ID_PREFIX) continue
             val localTs = prefs.getLong("$PROGRESS_TS_PREFIX$vodId", 0L)
             if (item.updatedAt <= localTs) continue
             editor.putLong("progress_$vodId", item.positionMs)
@@ -491,6 +548,120 @@ class PlayerViewModel : ViewModel() {
         if (updates.isNotEmpty()) {
             editor.apply()
             _savedProgress.update { it + updates }
+        }
+    }
+
+    // --- YouTube library (jovial-server; every failure is swallowed into an error message) ---
+
+    private fun resetYoutube() {
+        youtubeJob?.cancel()
+        youtubeLoadedOnce = false
+        youtubeQuery = ""
+        _youtubeChannels.value = emptyList()
+        _youtubeVideos.value = emptyList()
+        _youtubeTotal.value = 0
+        _youtubeChannel.value = null
+        _youtubeLoading.value = false
+        _youtubeError.value = null
+    }
+
+    /** Loads the first page when the YouTube tab opens for the first time. */
+    fun ensureYoutubeLoaded() {
+        if (!youtubeLoadedOnce) refreshYoutube()
+    }
+
+    /** Reloads the channels and the first page of videos for the current filter. */
+    fun refreshYoutube() {
+        val sync = syncApi ?: return
+        youtubeLoadedOnce = true
+        youtubeJob?.cancel()
+        youtubeJob = viewModelScope.launch {
+            _youtubeLoading.value = true
+            _youtubeError.value = null
+            val channels = sync.fetchYoutubeChannels()
+            if (channels != null) _youtubeChannels.value = channels
+            val page = sync.fetchYoutubeVideos(_youtubeChannel.value, youtubeQuery, YOUTUBE_PAGE_SIZE, 0)
+            if (page != null) {
+                _youtubeVideos.value = page.items
+                _youtubeTotal.value = page.total
+            } else {
+                _youtubeError.value = "Could not load YouTube videos from the sync server."
+            }
+            _youtubeLoading.value = false
+        }
+    }
+
+    /** Appends the next page (called when the end of the grid is reached). */
+    fun loadMoreYoutube() {
+        val sync = syncApi ?: return
+        if (youtubeJob?.isActive == true) return
+        val offset = _youtubeVideos.value.size
+        if (offset <= 0 || offset >= _youtubeTotal.value) return
+        youtubeJob = viewModelScope.launch {
+            _youtubeLoading.value = true
+            val page = sync.fetchYoutubeVideos(_youtubeChannel.value, youtubeQuery, YOUTUBE_PAGE_SIZE, offset)
+            if (page != null) {
+                _youtubeVideos.update { (it + page.items).distinctBy { video -> video.id } }
+                _youtubeTotal.value = page.total
+            } else {
+                _youtubeError.value = "Could not load more YouTube videos."
+            }
+            _youtubeLoading.value = false
+        }
+    }
+
+    fun setYoutubeChannel(channelId: String?) {
+        if (_youtubeChannel.value == channelId) return
+        _youtubeChannel.value = channelId
+        refreshYoutube()
+    }
+
+    fun setYoutubeQuery(query: String) {
+        val clean = query.trim()
+        if (clean == youtubeQuery) return
+        youtubeQuery = clean
+        refreshYoutube()
+    }
+
+    /** The video file (SOURCE) or HLS playlist of [video], or null if the server can't offer [quality]. */
+    fun youtubeUrl(video: YoutubeVideo, quality: VideoQuality): String? {
+        val base = syncConfig.first
+        if (syncApi == null || base.isBlank()) return null
+        val name = quality.serverName ?: return youtubeMediaUrl(base, video.mediaPath)
+        if (_capabilities.value?.qualities?.contains(name) != true) return null
+        return youtubeHlsUrl(base, video.mediaPath, name)
+    }
+
+    /** The thumbnail URL on the sync server (needs the Bearer token), or null if there is none. */
+    fun youtubeThumbUrl(video: YoutubeVideo): String? {
+        val base = syncConfig.first
+        val thumb = video.thumbPath
+        if (syncApi == null || base.isBlank() || thumb.isNullOrBlank()) return null
+        return youtubeMediaUrl(base, thumb)
+    }
+
+    /** Deletes [video] on the server. [onDone] gets null on success or an error message. */
+    fun deleteYoutubeVideo(video: YoutubeVideo, onDone: (String?) -> Unit) {
+        val sync = syncApi
+        if (sync == null) {
+            onDone("Sync server is not set up.")
+            return
+        }
+        viewModelScope.launch {
+            val error = when (val result = sync.deleteYoutubeVideo(video.id)) {
+                is DeleteResult.Success -> null
+                is DeleteResult.NotFound -> null // already gone on the server; drop it here too
+                is DeleteResult.NotConfigured -> "Deleting YouTube videos is not enabled on the sync server."
+                is DeleteResult.AuthFailed -> "The sync server refused the request."
+                is DeleteResult.Error -> result.message
+            }
+            if (error == null) {
+                removeLocalProgress(video.progressId)
+                _youtubeVideos.update { list -> list.filter { it.id != video.id } }
+                _youtubeTotal.update { (it - 1).coerceAtLeast(0) }
+                _messages.tryEmit("Deleted \"${video.title}\"")
+            }
+            onDone(error)
         }
     }
 

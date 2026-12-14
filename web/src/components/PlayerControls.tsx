@@ -68,6 +68,9 @@ interface Props {
   /** Lower qualities the server can make right now. */
   availableQualities: readonly Quality[]
   onQuality: (q: Quality) => void
+  /** YouTube player: no chat buttons. */
+  hideChat?: boolean
+  chapters?: { start: number; title: string }[]
 }
 
 type Menu = null | 'speed' | 'chat' | 'quality'
@@ -89,6 +92,8 @@ export function PlayerControls({
   sourceLabel,
   availableQualities,
   onQuality,
+  hideChat,
+  chapters,
 }: Props) {
   const [s, setS] = useState<VideoState>({ paused: true, current: 0, duration: 0, buffered: 0, volume: 1, muted: false, rate: 1 })
   const [menu, setMenuState] = useState<Menu>(null)
@@ -126,6 +131,7 @@ export function PlayerControls({
         duration={duration}
         buffered={s.buffered}
         sprites={sprites}
+        chapters={chapters}
         onSeek={(t) => {
           const el = v()
           if (el) el.currentTime = t
@@ -232,6 +238,8 @@ export function PlayerControls({
           )}
         </div>
 
+        {!hideChat && (
+        <>
         <button
           className={btn}
           aria-label="Cycle chat mode (c)"
@@ -283,6 +291,8 @@ export function PlayerControls({
             </Popover>
           )}
         </div>
+        </>
+        )}
         <button className={btn} aria-label={isFullscreen ? 'Exit fullscreen (f)' : 'Fullscreen (f)'} onClick={onToggleFullscreen}>
           {isFullscreen ? <Minimize className="size-5" /> : <Maximize className="size-5" />}
         </button>

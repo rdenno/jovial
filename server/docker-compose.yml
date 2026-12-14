@@ -11,6 +11,9 @@ services:
       - jovial-data:/data
       # Ganymede videos, read-only, served at /v1/media/ganymede/* (set MEDIA_ROOT=/media/ganymede in .env)
       # - /path/to/ganymede/videos:/media/ganymede:ro
+      # Pinchflat downloads, served at /v1/media/youtube/* (set YOUTUBE_ROOT=/media/youtube in .env).
+      # Read-only is enough unless you set YOUTUBE_DELETE=1, which needs a writable mount (drop ":ro").
+      # - /path/to/pinchflat/downloads:/media/youtube:ro
     # "Delete video" needs GANYMEDE_URL and GANYMEDE_API_KEY (scope vod:admin) in .env. On Linux, reaching the host
     # as host.docker.internal also needs:
     # extra_hosts:

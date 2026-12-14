@@ -38,9 +38,11 @@ interface Props {
   buffered: number
   sprites: SpriteInfo | null
   onSeek: (t: number) => void
+  /** Optional chapter starts (seconds, ascending): ticks on the bar and a title in the hover tooltip. */
+  chapters?: { start: number; title: string }[]
 }
 
-export function SeekBar({ current, duration, buffered, sprites, onSeek }: Props) {
+export function SeekBar({ current, duration, buffered, sprites, onSeek, chapters }: Props) {
   const bar = useRef<HTMLDivElement>(null)
   const [hover, setHover] = useState<{ t: number; x: number } | null>(null)
   const [drag, setDrag] = useState<number | null>(null)
@@ -54,6 +56,7 @@ export function SeekBar({ current, duration, buffered, sprites, onSeek }: Props)
   const shown = drag ?? current
   const pct = duration > 0 ? (shown / duration) * 100 : 0
   const bufPct = duration > 0 ? (buffered / duration) * 100 : 0
+  const chapterAt = hover && chapters ? [...chapters].reverse().find((c) => c.start <= hover.t) : undefined
   const thumbW = sprites?.width ?? 0
   const barW = bar.current?.clientWidth ?? 0
 
@@ -92,6 +95,12 @@ export function SeekBar({ current, duration, buffered, sprites, onSeek }: Props)
       <div className="relative h-1 w-full rounded-full bg-white/25 transition-all group-hover:h-1.5">
         <div className="absolute inset-y-0 left-0 rounded-full bg-white/35" style={{ width: `${bufPct}%` }} />
         <div className="absolute inset-y-0 left-0 rounded-full bg-accent-strong" style={{ width: `${pct}%` }} />
+        {duration > 0 &&
+          chapters?.map((c, i) =>
+            c.start > 0 && c.start < duration ? (
+              <div key={i} className="absolute inset-y-0 w-0.5 bg-black/70" style={{ left: `${(c.start / duration) * 100}%` }} />
+            ) : null,
+          )}
         <div
           className="absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent-strong opacity-0 group-hover:opacity-100"
           style={{ left: `${pct}%`, opacity: drag !== null ? 1 : undefined }}
@@ -103,6 +112,7 @@ export function SeekBar({ current, duration, buffered, sprites, onSeek }: Props)
           style={{ left: Math.min(Math.max(hover.x, thumbW / 2), Math.max(barW - thumbW / 2, thumbW / 2)) }}
         >
           {sprites && sprites.images.length > 0 && <SpriteThumb sprites={sprites} t={hover.t} />}
+          {chapterAt && <span className="max-w-60 truncate rounded bg-black/80 px-1.5 py-0.5 text-xs">{chapterAt.title}</span>}
           <span className="rounded bg-black/80 px-1.5 py-0.5 text-xs tabular-nums">{formatDuration(hover.t)}</span>
         </div>
       )}

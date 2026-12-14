@@ -11,8 +11,8 @@ export const vodIdFromKey = (key: string) => (key.startsWith('ganymede:') ? key.
 
 const keyPath = (key: string) => `${BASE}/${encodeURIComponent(key)}`
 
-export async function getAllProgress(signal?: AbortSignal): Promise<ProgressItem[]> {
-  const res = await request(`${BASE}?prefix=${encodeURIComponent('ganymede:')}`, { signal })
+export async function getAllProgress(signal?: AbortSignal, prefix = 'ganymede:'): Promise<ProgressItem[]> {
+  const res = await request(`${BASE}?prefix=${encodeURIComponent(prefix)}`, { signal })
   const body = (await res.json()) as { items?: ProgressItem[] }
   return body.items ?? []
 }
@@ -42,13 +42,23 @@ export interface Capabilities {
   media: boolean
   /** Lower qualities (on-demand HLS transcodes) the server can make, e.g. ['360p', 'audio']. */
   qualities: string[]
+  /** The server lists a YouTube folder (Pinchflat downloads). */
+  youtube: boolean
+  /** The server may delete YouTube videos from disk. */
+  youtubeDelete: boolean
 }
 
 export async function fetchCapabilities(signal?: AbortSignal): Promise<Capabilities> {
   const res = await request('/sync/v1/capabilities', { signal })
   const body = (await res.json()) as Partial<Capabilities>
   const qualities = Array.isArray(body.qualities) ? body.qualities.filter((q): q is string => typeof q === 'string') : []
-  return { delete: body.delete === true, media: body.media === true, qualities }
+  return {
+    delete: body.delete === true,
+    media: body.media === true,
+    qualities,
+    youtube: body.youtube === true,
+    youtubeDelete: body.youtubeDelete === true,
+  }
 }
 
 /** Permanently deletes the VOD (video, chat, thumbnails) via jovial-server -> Ganymede. Resolves on 204. */

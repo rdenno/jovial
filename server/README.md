@@ -5,6 +5,7 @@ Optional companion service for the Jovial clients (the Android app and the web U
 - syncs **watch progress**, so a video started on one device resumes on another;
 - **deletes videos** through Ganymede's API;
 - **streams Ganymede's video files** with a corrected MP4 header (Firefox shows the real duration);
+- lists and streams a **YouTube library** that Pinchflat downloads into a folder (channels, search, delete);
 - makes **360p and audio-only** versions on demand with ffmpeg, for the clients' quality selector.
 
 API: [../docs/sync-api.md](../docs/sync-api.md).
@@ -21,7 +22,10 @@ Node 24, TypeScript, Hono, and the built-in `node:sqlite`. No native modules; tr
 | `MEDIA_ROOT` | (unset) | Directory with Ganymede's videos (mounted read-only). Enables `GET/HEAD /v1/media/ganymede/*`; unset means that route answers 404. |
 | `GANYMEDE_URL` | (unset) | Ganymede v5 base URL, e.g. `http://host.docker.internal:4800`. With `GANYMEDE_API_KEY` it enables `DELETE /v1/vods/ganymede/{id}`. |
 | `GANYMEDE_API_KEY` | (unset) | Ganymede API key with scope **`vod:admin`**. Never logged or returned. |
-| `TRANSCODE` | on | Lower qualities (`/v1/hls/*`). On when `MEDIA_ROOT` is set and ffmpeg is found; `off` disables. |
+| `YOUTUBE_ROOT` | (unset) | Folder with Pinchflat's downloads (mount read-only). Enables the YouTube library, `/v1/media/youtube/*` and `/v1/hls/youtube/*`. Unset means YouTube is off. |
+| `YOUTUBE_SCAN_SEC` | `300` | Seconds between rescans of `YOUTUBE_ROOT` (`0` = only at start and on demand). |
+| `YOUTUBE_DELETE` | off | `1` enables `DELETE /v1/vods/youtube/{id}`, which deletes files in `YOUTUBE_ROOT` (needs a writable mount). |
+| `TRANSCODE` | on | Lower qualities (`/v1/hls/*`). On when `MEDIA_ROOT` or `YOUTUBE_ROOT` is set and ffmpeg is found; `off` disables. |
 | `TRANSCODE_MAX_JOBS` | `2` | ffmpeg processes at once; the least recently used is stopped to make room. |
 | `TRANSCODE_PRESET` | `veryfast` | x264 preset for 360p. Slower presets save bandwidth but need more CPU. |
 | `TRANSCODE_DIR` | `<tmp>/jovial-hls` | Scratch space for segments; emptied at start. A tmpfs works well. |
@@ -73,3 +77,23 @@ With `GANYMEDE_URL` and `GANYMEDE_API_KEY` set, `DELETE /v1/vods/ganymede/{id}` 
 (`DELETE {GANYMEDE_URL}/api/v1/vod/{id}?delete_files=true`, files included) and then removes the watch-progress row.
 The key needs the `vod:admin` scope. `GET /v1/capabilities` tells clients whether delete and media are available.
 Code: `src/ganymede.ts`, route in `src/app.ts`, tests in `test/delete.test.ts` (mock Ganymede, the real one is never called).
+
+## YouTube library (Pinchflat)
+
+[Pinchflat](https://github.com/kieraneglin/pinchflat) downloads new uploads of chosen channels with yt-dlp into a
+folder. Point `YOUTUBE_ROOT` at that folder (mounted read-only into this container) and the clients can browse and play
+them. In Pinchflat use an output template that puts the info file next to the video, for example
+`/{{ source_custom_name }}/{{ upload_yyyy_mm_dd }} {{ title }}/{{ title }} [{{ id }}].{{ ext }}`, and turn on
+"Download metadata" (the `.info.json`) and thumbnails. The folder layout does not matter to Jovial: every
+`<name>.info.json` at any depth that has a video file (`.mp4`, `.m4v`, `.mkv`, `.webm`, `.mov`, `.m4a`, `.mp3`, `.opus`)
+with the same base name beside it is one video; `.part`, `.ytdl` and `.f123.*` files are ignored, so a video appears
+once its download has finished. A thumbnail is the same base name with `.jpg`, `.jpeg`, `.webp` or `.png`.
+
+The scanner runs at start and every `YOUTUBE_SCAN_SEC` seconds (also on `POST /v1/sources/youtube/rescan`), keeps
+the fields it needs in the `youtube_videos` table, skips files whose size and mtime did not change, and drops rows whose
+files are gone. Scans never overlap and one summary line is logged per scan. If the root cannot be read (for example an
+unmounted volume) the index is left as it is. Videos stream through the same code as Ganymede's
+(`/v1/media/youtube/<path>`, Range, ETag) and get 360p/audio HLS at `/v1/hls/youtube/<path>/<quality>/index.m3u8`.
+Watch progress uses the key `youtube:<videoId>`. Pinchflat's own database is not touched: a video deleted through
+`DELETE /v1/vods/youtube/{id}` can be downloaded again if Pinchflat is set to re-download missing media, so enable
+"keep a record of downloads" there. Code: `src/youtube.ts`, routes in `src/app.ts`, tests in `test/youtube.test.ts`.

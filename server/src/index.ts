@@ -1,6 +1,7 @@
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.js";
 import { openStore } from "./db.js";
+import { createYoutubeIndex } from "./youtube.js";
 import { Transcoder, ffmpegAvailable } from "./transcode.js";
 
 const token = process.env.JOVIAL_TOKEN ?? "";
@@ -18,7 +19,9 @@ const mediaRoot = process.env.MEDIA_ROOT || undefined;
 const ffmpeg = process.env.FFMPEG_PATH || "ffmpeg";
 const transcodeOff = /^(0|off|false|no)$/i.test(process.env.TRANSCODE?.trim() ?? "");
 let transcoder: Transcoder | undefined;
-if (mediaRoot && !transcodeOff) {
+const youtubeRoot = process.env.YOUTUBE_ROOT?.trim() || undefined;
+const youtubeDelete = /^(1|on|true|yes)$/i.test(process.env.YOUTUBE_DELETE?.trim() ?? "");
+if ((mediaRoot || youtubeRoot) && !transcodeOff) {
   if (ffmpegAvailable(ffmpeg)) {
     transcoder = new Transcoder({
       ffmpeg,
@@ -31,16 +34,20 @@ if (mediaRoot && !transcodeOff) {
     console.log(`transcoding off: ${ffmpeg} not found`);
   }
 }
+const youtube = youtubeRoot ? createYoutubeIndex(store.db, youtubeRoot) : undefined;
 const app = createApp(store, token, console.log, {
   mediaRoot,
   transcoder,
   ganymede: ganymedeUrl && ganymedeKey ? { url: ganymedeUrl, apiKey: ganymedeKey } : undefined,
+  youtube: youtube ? { index: youtube, allowDelete: youtubeDelete } : undefined,
 });
 const server = serve({ fetch: app.fetch, port }, (info) => {
-  console.log(`jovial-server listening on :${info.port} (db: ${dbPath}, media: ${process.env.MEDIA_ROOT || "off"}, delete: ${ganymedeUrl && ganymedeKey ? "on" : "off"}, transcode: ${transcoder ? "on" : "off"})`);
+  console.log(`jovial-server listening on :${info.port} (db: ${dbPath}, media: ${process.env.MEDIA_ROOT || "off"}, delete: ${ganymedeUrl && ganymedeKey ? "on" : "off"}, transcode: ${transcoder ? "on" : "off"}, youtube: ${youtubeRoot ? (youtubeDelete ? "on, delete on" : "on") : "off"})`);
+  youtube?.start(Number(process.env.YOUTUBE_SCAN_SEC) >= 0 && process.env.YOUTUBE_SCAN_SEC ? Number(process.env.YOUTUBE_SCAN_SEC) : 300);
 });
 
 const shutdown = () => {
+  youtube?.close();
   transcoder?.close();
   server.close(() => {
     store.close();
