@@ -7,10 +7,14 @@
 # its custom name / collection name, case-insensitive) to text that must appear in the video description:
 #   { "Northernlion": "This is fresh for YouTube content" }
 # Sources not listed download normally.
+#
+# Videos deleted through Jovial are refused too: jovial-server appends their ids to
+# <downloads root>/.jovial-deleted.txt, so Pinchflat won't fetch them again (e.g. after "Sync Files on Disk").
 import json, os, subprocess, sys, datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOG = "/config/logs/description-filter.log"
+DELETED_LIST = os.environ.get("JOVIAL_DELETED_LIST", "/downloads/.jovial-deleted.txt")
 
 
 def log(msg):
@@ -25,13 +29,23 @@ def main():
     if len(sys.argv) < 3 or sys.argv[1] != "media_pre_download":
         return 0
     try:
+        item = json.loads(sys.argv[2])
+    except ValueError:
+        return 0
+
+    # Videos deleted in Jovial: jovial-server lists their ids in <downloads>/.jovial-deleted.txt
+    try:
+        with open(DELETED_LIST, encoding="utf-8") as f:
+            if item.get("media_id") in {line.strip() for line in f}:
+                log(f"SKIP  (deleted in Jovial) {item.get('title') or item.get('media_id')}")
+                return 1
+    except OSError:
+        pass
+
+    try:
         with open(os.path.join(HERE, "description-filters.json"), encoding="utf-8") as f:
             rules = {str(k).lower(): v for k, v in json.load(f).items()}
     except (OSError, ValueError):
-        return 0
-    try:
-        item = json.loads(sys.argv[2])
-    except ValueError:
         return 0
     source = item.get("source") or {}
     names = [item.get("source_id"), source.get("id"), source.get("custom_name"), source.get("collection_name")]

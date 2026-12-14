@@ -2,12 +2,14 @@
 // Every `<base>.info.json` with a media file of the same base name next to it is one video. The folder
 // layout does not matter. Only the fields clients need are stored, in the SQLite table youtube_videos.
 import type { DatabaseSync } from "node:sqlite";
-import { readdir, readFile, stat, unlink, rmdir } from "node:fs/promises";
+import { readdir, readFile, stat, unlink, rmdir, appendFile } from "node:fs/promises";
 import path from "node:path";
 import { statMediaFile } from "./media.js";
 
 export const YT_ID_RE = /^[A-Za-z0-9_-]{6,20}$/;
 const MEDIA_EXTS = [".mp4", ".m4v", ".mkv", ".webm", ".mov", ".m4a", ".mp3", ".opus"];
+/** File in the root listing the ids of videos deleted through the API, one per line. */
+export const DELETED_LIST = ".jovial-deleted.txt";
 const THUMB_EXTS = [".jpg", ".jpeg", ".webp", ".png"];
 const INFO_SUFFIX = ".info.json";
 
@@ -364,6 +366,8 @@ export function createYoutubeIndex(db: DatabaseSync, root: string, log: (line: s
       const base = path.posix.basename(r.media_path, path.posix.extname(r.media_path));
       const targets = [r.media_path, `${dirRel === "." ? "" : dirRel + "/"}${base}${INFO_SUFFIX}`];
       if (r.thumb_path) targets.push(r.thumb_path);
+      // Remember the id, so a downloader hook can refuse to fetch it again (deploy/pinchflat/lifecycle)
+      await appendFile(path.join(absRoot, DELETED_LIST), `${id}\n`);
       for (const t of targets) {
         const f = await statMediaFile(absRoot, encodePath(t));
         if (f === "invalid") throw new Error("path outside root");

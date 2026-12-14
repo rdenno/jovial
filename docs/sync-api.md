@@ -166,7 +166,8 @@ URL-encoded: append them as they are to `/v1/media/youtube/` (video and thumbnai
 **Delete.** `DELETE /v1/vods/youtube/{id}` removes the video file, its `.info.json` and its thumbnail (only files
 with that base name in that folder), removes the folder if that leaves it empty, deletes the index row and the
 progress item `youtube:{id}`, and logs one line. `{id}` must match `[A-Za-z0-9_-]{6,20}` (else `400 {"error":"invalid id"}`).
-Every path is re-checked to resolve inside `YOUTUBE_ROOT`.
+Every path is re-checked to resolve inside `YOUTUBE_ROOT`. The id is also appended to `<YOUTUBE_ROOT>/.jovial-deleted.txt`
+(one per line) so a downloader hook can refuse to fetch it again (see `deploy/pinchflat/lifecycle`).
 
 | Result | Response |
 |---|---|

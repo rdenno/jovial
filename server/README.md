@@ -95,8 +95,10 @@ the fields it needs in the `youtube_videos` table, skips files whose size and mt
 files are gone. Scans never overlap and one summary line is logged per scan. If the root cannot be read (for example an
 unmounted volume) the index is left as it is. Videos stream through the same code as Ganymede's
 (`/v1/media/youtube/<path>`, Range, ETag) and get 360p/audio HLS at `/v1/hls/youtube/<path>/<quality>/index.m3u8`.
-Watch progress uses the key `youtube:<videoId>`. Pinchflat's own database is not touched by a delete. Pinchflat still
-counts the video as downloaded, so it does not fetch it again unless the media profile has a "Redownload delay" set. Code: `src/youtube.ts`, routes in `src/app.ts`, tests in `test/youtube.test.ts`.
+Watch progress uses the key `youtube:<videoId>`. Pinchflat's own database is not touched by a delete: Pinchflat still
+counts the video as downloaded, but its "Sync Files on Disk" action would notice the missing file and queue it again.
+To prevent that, a delete also appends the video id to `<YOUTUBE_ROOT>/.jovial-deleted.txt`, and the Pinchflat hook
+below refuses to download any id listed there. Code: `src/youtube.ts`, routes in `src/app.ts`, tests in `test/youtube.test.ts`.
 
 ### Only some videos of a channel (description filter)
 
@@ -113,5 +115,6 @@ source's custom name (or its Pinchflat id) to the text, like
 
 The match is case-insensitive. If the description Pinchflat indexed lacks the text, the script asks yt-dlp for the
 full description before deciding, and lets the video through if that lookup fails. Decisions are logged to
-`/config/logs/description-filter.log`. Sources not in the file download normally. Set a download cutoff date on the
+`/config/logs/description-filter.log`. Sources not in the file download normally. The same hook also refuses videos deleted through Jovial (ids in
+`/downloads/.jovial-deleted.txt`, see above), for every source. Set a download cutoff date on the
 source so only new uploads are checked.

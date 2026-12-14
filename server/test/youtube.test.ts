@@ -1,6 +1,6 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, copyFileSync, rmSync, writeFileSync, existsSync, utimesSync } from "node:fs";
+import { mkdtempSync, mkdirSync, copyFileSync, rmSync, writeFileSync, existsSync, utimesSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createApp } from "../src/app.js";
@@ -269,6 +269,8 @@ test("delete: removes only that video's files, the empty folder and the progress
   assert.equal(existsSync(`${w2.base}.mp4`), true);
   assert.equal(existsSync(path.join(w.dir, "notes.txt")), true);
   assert.equal(store.get("youtube:vid00000002"), null);
+  // deleted ids are listed for the downloader hook
+  assert.equal(readFileSync(path.join(root, ".jovial-deleted.txt"), "utf8"), "vid00000001\nvid00000002\n");
 });
 
 test("delete: bad ids and a tampered index cannot reach outside the root", async () => {
