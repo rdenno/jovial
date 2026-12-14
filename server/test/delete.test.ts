@@ -149,8 +149,8 @@ test("delete: no token gives 401", async () => {
 test("capabilities", async () => {
   const get = (app: ReturnType<typeof setup>["app"], headers = auth) => app.request("/v1/capabilities", { headers });
   const full = setup({ media: true });
-  assert.deepEqual(await (await get(full.app)).json(), { delete: true, media: true, transcode: false, qualities: [] });
+  assert.deepEqual(await (await get(full.app)).json(), { delete: true, media: true, transcode: false, qualities: [], youtube: false, youtubeDelete: false });
   const none = setup({ configured: false });
-  assert.deepEqual(await (await get(none.app)).json(), { delete: false, media: false, transcode: false, qualities: [] });
+  assert.deepEqual(await (await get(none.app)).json(), { delete: false, media: false, transcode: false, qualities: [], youtube: false, youtubeDelete: false });
   assert.equal((await get(none.app, {})).status, 401);
 });

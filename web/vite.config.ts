@@ -17,6 +17,19 @@ export default defineConfig({
     proxy: {
       '/api': { target: GANYMEDE, changeOrigin: true },
       '/data': { target: GANYMEDE, changeOrigin: true },
+      // YouTube media (videos, thumbnails) and lower-quality HLS: must come before /media and /hls.
+      '/media/youtube': {
+        target: SYNC,
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/media\/youtube/, '/v1/media/youtube'),
+        headers: TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {},
+      },
+      '/hls/youtube': {
+        target: SYNC,
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/hls\/youtube/, '/v1/hls/youtube'),
+        headers: TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {},
+      },
       // jovial-server's media route (patched MP4 headers); the real proxy maps /media/ the same way.
       '/media': {
         target: SYNC,

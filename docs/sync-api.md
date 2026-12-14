@@ -16,7 +16,7 @@ on demand. Later it may also aggregate **video sources** other than Ganymede (fo
 ## Progress keys
 A key names one video across all sources: `<source>:<id>`.
 - Ganymede VOD: `ganymede:<vod uuid>`, for example `ganymede:5e640a5e-f57b-11f1-9bb8-9e5ec532d3d3`.
-- Reserved for later: `youtube:<video id>`.
+- YouTube video: `youtube:<video id>`, for example `youtube:dQw4w9WgXcQ`.
 
 Keys must match `^[a-z0-9_-]+:[A-Za-z0-9._~-]{1,200}$`. URL-encode the key in paths (the `:` becomes `%3A`; servers also accept it raw).
 
@@ -57,15 +57,19 @@ Validation errors: `400 {"error":"<message>"}`.
 ## Capabilities
 `GET /v1/capabilities` returns what this server can do, so clients can hide features:
 ```json
-{"delete": true, "media": true, "transcode": true, "qualities": ["360p", "audio"]}
+{"delete": true, "media": true, "transcode": true, "qualities": ["360p", "audio"], "youtube": true, "youtubeDelete": false}
 ```
 - `delete`: true when both `GANYMEDE_URL` and `GANYMEDE_API_KEY` are set.
 - `media`: true when `MEDIA_ROOT` is set.
-- `transcode`: true when `MEDIA_ROOT` is set, ffmpeg was found at startup and `TRANSCODE` is not `off`.
+- `youtube`: true when `YOUTUBE_ROOT` is set (the YouTube library, see "YouTube source"). `youtubeDelete`: true when
+  `YOUTUBE_DELETE=1` as well. Older servers omit both: treat that as false.
+- `transcode`: true when `MEDIA_ROOT` or `YOUTUBE_ROOT` is set, ffmpeg was found at startup and `TRANSCODE` is not `off`.
 - `qualities`: the lower qualities `/v1/hls` can make (empty when `transcode` is false). Older servers omit
   `transcode` and `qualities`: treat that as none.
 
 ## Delete video
+(Ganymede. For YouTube see "YouTube source".)
+
 `DELETE /v1/vods/ganymede/{id}` deletes a Ganymede VOD **including its video, chat and thumbnail files**, then removes
 the progress item `ganymede:{id}`. The server calls Ganymede v5 `DELETE {GANYMEDE_URL}/api/v1/vod/{id}?delete_files=true`
 with `Authorization: Bearer <GANYMEDE_API_KEY>`; that key must have the **`vod:admin`** scope. Timeout 15 s.
@@ -82,7 +86,7 @@ with `Authorization: Bearer <GANYMEDE_API_KEY>`; that key must have the **`vod:a
 On any non-204 result the progress item is left alone. The API key is never logged or returned. This is permanent.
 
 ## Media
-`GET` / `HEAD` `/v1/media/ganymede/{path}` streams a file from the directory named by the `MEDIA_ROOT` environment
+`GET` / `HEAD` `/v1/media/ganymede/{path}` (and `/v1/media/youtube/{path}`, same behaviour, rooted at `YOUTUBE_ROOT`) streams a file from the directory named by the `MEDIA_ROOT` environment
 variable (Ganymede's videos folder, mounted read-only). `{path}` is the same relative path as in Ganymede's
 `/data/videos/{path}` URLs, URL-encoded. Needs the bearer token like every `/v1` route.
 
@@ -110,7 +114,7 @@ the rest from disk.
 
 ## Lower qualities (HLS)
 `GET /v1/hls/ganymede/{path}/{quality}/index.m3u8` and `GET /v1/hls/ganymede/{path}/{quality}/{n}.ts` serve a video
-from `MEDIA_ROOT` (same `{path}` as the media route) at a lower quality, made on demand by ffmpeg. Bearer token as
+from `MEDIA_ROOT` (same `{path}` as the media route; `/v1/hls/youtube/...` does the same for `YOUTUBE_ROOT`) at a lower quality, made on demand by ffmpeg. Bearer token as
 for every `/v1` route; the segment URIs in the playlist are relative, so a proxy may mount the route anywhere.
 
 | `{quality}` | Contents |
@@ -128,8 +132,47 @@ for every `/v1` route; the segment URIs in the playlist are relative, so a proxy
   duration unknown `422 {"error":"duration_unknown"}`; ffmpeg failure or timeout
   `503 {"error":"transcode_failed","message":"..."}`; transcoding off `404`.
 
-## Sources (planned, not implemented)
-`GET /v1/sources` will list configured sources (`ganymede`, `youtube:<channel>` ...) and
-`GET /v1/sources/{id}/videos` will list videos in a common shape (`key`, `title`, `channel`, `published_at`,
-`duration_s`, `thumbnail_url`, `stream_url`) so both clients can show non-Ganymede videos next to VODs
-with the same progress keys.
+## YouTube source
+A folder of videos that [Pinchflat](https://github.com/kieraneglin/pinchflat) (yt-dlp) downloads, named by
+`YOUTUBE_ROOT`. The server indexes every `<base>.info.json` (any depth) that has a media file with the same base name
+beside it (`.mp4 .m4v .mkv .webm .mov .m4a .mp3 .opus`; partial downloads are not listed) and an optional thumbnail
+(`<base>.jpg|.jpeg|.webp|.png`). It rescans every `YOUTUBE_SCAN_SEC` seconds (default 300) and on demand. When
+`YOUTUBE_ROOT` is unset every route below answers `404 {"error":"not_found"}` (delete: `501`), and
+`capabilities.youtube` is false. All routes need the bearer token.
+
+| Method | Path | Response |
+|---|---|---|
+| GET | `/v1/sources/youtube/channels` | `{"items":[{"id","name","videoCount","latestPublishedAt"}]}`, newest upload first |
+| GET | `/v1/sources/youtube/videos?channel=<channel id>&q=<text>&limit=<1..200, default 50>&offset=<n>` | `{"items":[Video],"total":n}`, newest first (`publishedAt` desc). `q` matches the title, case-insensitive. A `limit` outside 1..200 is clamped; a non-numeric `limit` or `offset` is `400`. |
+| GET | `/v1/sources/youtube/videos/{id}` | `Video`, or `404 {"error":"not_found"}` |
+| POST | `/v1/sources/youtube/rescan` | `202 {"started":true}`, or `{"started":false}` when a scan is already running |
+| DELETE | `/v1/vods/youtube/{id}` | `204`; see below |
+
+Video:
+```json
+{"id": "abc123DEF45", "title": "...", "description": "...", "channelId": "UC...", "channel": "...",
+ "publishedAt": 1767225600000, "uploadDate": "2026-01-01", "durationSec": 612.0, "width": 1280, "height": 720,
+ "viewCount": 1234, "wasLive": false, "chapters": [{"start": 0, "end": 60.5, "title": "Intro"}],
+ "mediaPath": "Channel/2026-01-01%20Title/Title%20%5Babc123DEF45%5D.mp4",
+ "thumbPath": "Channel/2026-01-01%20Title/Title%20%5Babc123DEF45%5D.jpg"}
+```
+`publishedAt` is the info file's `timestamp` in ms, else midnight UTC of the upload date. `mediaPath` and `thumbPath`
+(`null` without a thumbnail) are relative to `YOUTUBE_ROOT`, with forward slashes and each segment already
+URL-encoded: append them as they are to `/v1/media/youtube/` (video and thumbnail) or build the HLS URL
+`/v1/hls/youtube/{mediaPath}/{360p|audio}/index.m3u8`. Fields the info file lacks are `null` (numbers) or empty.
+
+**Progress** uses the normal progress API with the key `youtube:{id}` (the 11-character YouTube id).
+
+**Delete.** `DELETE /v1/vods/youtube/{id}` removes the video file, its `.info.json` and its thumbnail (only files
+with that base name in that folder), removes the folder if that leaves it empty, deletes the index row and the
+progress item `youtube:{id}`, and logs one line. `{id}` must match `[A-Za-z0-9_-]{6,20}` (else `400 {"error":"invalid id"}`).
+Every path is re-checked to resolve inside `YOUTUBE_ROOT`.
+
+| Result | Response |
+|---|---|
+| Deleted | `204` |
+| `YOUTUBE_ROOT` unset or `YOUTUBE_DELETE` not `1` | `501 {"error":"delete_not_configured"}` |
+| Unknown id | `404 {"error":"not_found"}` |
+| A file could not be removed (read-only mount, permissions) | `500 {"error":"delete_failed"}`; the row and progress are kept |
+
+This is permanent, and Pinchflat's own records are not changed.

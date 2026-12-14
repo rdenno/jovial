@@ -91,12 +91,14 @@ import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
+import okhttp3.OkHttpClient
 import com.rdenno.jovial.MainActivity
 import com.rdenno.jovial.PlaybackService
 import com.rdenno.jovial.network.ChatComment
 import com.rdenno.jovial.network.GanymedeApi
 import com.rdenno.jovial.network.GanymedeEmote
 import com.rdenno.jovial.network.GanymedeVod
+import com.rdenno.jovial.network.YoutubeVideo
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -104,7 +106,10 @@ import kotlinx.coroutines.launch
 fun GanymedePlayerScreen(
     vod: GanymedeVod,
     viewModel: PlayerViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    // Set for a YouTube video: [vod] is then its stand-in (YoutubeVideo.toPlayerVod), the video comes
+    // from the sync server and there is no chat
+    youtube: YoutubeVideo? = null
 ) {
     val context = LocalContext.current
     val window = (context as? Activity)?.window
@@ -116,8 +121,19 @@ fun GanymedePlayerScreen(
     // Every video starts at the native quality; 360p / audio only come from the sync server
     var quality by remember(vod.id) { mutableStateOf(VideoQuality.SOURCE) }
     val availableQualities = remember(vod.id, capabilities) {
-        VideoQuality.entries.filter { it == VideoQuality.SOURCE || viewModel.transcodeUrl(vod, it) != null }
+        VideoQuality.entries.filter {
+            it == VideoQuality.SOURCE ||
+                (if (youtube != null) viewModel.youtubeUrl(youtube, it) else viewModel.transcodeUrl(vod, it)) != null
+        }
     }
+
+    // The stream URL for [q]: lower qualities need the sync server, else the native file
+    fun videoUrlFor(q: VideoQuality, useRenderedChat: Boolean): String =
+        if (youtube != null) {
+            viewModel.youtubeUrl(youtube, q) ?: viewModel.youtubeUrl(youtube, VideoQuality.SOURCE).orEmpty()
+        } else {
+            viewModel.transcodeUrl(vod, q) ?: vod.getFullVideoUrl(viewModel.serverUrl, useRenderedChat)
+        }
 
     var showSettingsSheet by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
@@ -219,7 +235,7 @@ fun GanymedePlayerScreen(
     // play/pause button; PlaybackService keeps it alive in the background.
     // Declared after the effect above so it is disposed (released) before the player is.
     DisposableEffect(exoPlayer) {
-        val session = buildMediaSession(context, player)
+        val session = buildMediaSession(context, player, viewModel.artworkHttpClient())
         PlaybackService.attach(context, session)
         onDispose {
             PlaybackService.detach(context, session)
@@ -285,6 +301,10 @@ fun GanymedePlayerScreen(
                         Toast.LENGTH_LONG
                     ).show()
                     quality = VideoQuality.SOURCE
+                    return
+                }
+                if (youtube != null) {
+                    sourceErrorDetail = "Could not play this video from the sync server. Check that it is reachable and the sync token is right."
                     return
                 }
                 val failedItem = exoPlayer.currentMediaItem ?: return
@@ -428,7 +448,7 @@ fun GanymedePlayerScreen(
 
     // Load 7TV / BTTV / FFZ / Twitch emotes for this VOD in background
     LaunchedEffect(vod.id) {
-        viewModel.loadEmotesForVod(vod)
+        if (youtube == null) viewModel.loadEmotesForVod(vod)
     }
 
     // Restore saved playback position and start video + chat sync immediately
@@ -439,8 +459,7 @@ fun GanymedePlayerScreen(
         if (loadedOnce) {
             val position = exoPlayer.currentPosition
             val playing = exoPlayer.playWhenReady
-            val url = viewModel.transcodeUrl(vod, quality)
-                ?: vod.getFullVideoUrl(viewModel.serverUrl, config.useRenderedChatVideo)
+            val url = videoUrlFor(quality, config.useRenderedChatVideo)
             val item = exoPlayer.currentMediaItem?.buildUpon()?.setUri(url)?.build()
                 ?: MediaItem.Builder().setUri(url).setMediaId(vod.id).build()
             exoPlayer.setMediaItem(item, position)
@@ -463,14 +482,17 @@ fun GanymedePlayerScreen(
             0L
         }
 
-        val videoUrl = viewModel.transcodeUrl(vod, quality)
-            ?: vod.getFullVideoUrl(viewModel.serverUrl, config.useRenderedChatVideo)
+        val videoUrl = videoUrlFor(quality, config.useRenderedChatVideo)
         val metadata = MediaMetadata.Builder()
             .setTitle(vod.title)
             .setArtist(vod.edges?.channel?.displayName?.ifBlank { null } ?: vod.edges?.channel?.name)
             .apply {
-                val thumbnail = vod.getFullThumbnailUrl(viewModel.serverUrl)
-                if (!thumbnail.endsWith("/")) setArtworkUri(Uri.parse(thumbnail))
+                val thumbnail = if (youtube != null) {
+                    viewModel.youtubeThumbUrl(youtube).orEmpty()
+                } else {
+                    vod.getFullThumbnailUrl(viewModel.serverUrl)
+                }
+                if (thumbnail.isNotBlank() && !thumbnail.endsWith("/")) setArtworkUri(Uri.parse(thumbnail))
             }
             .build()
         val mediaItem = MediaItem.Builder()
@@ -485,7 +507,7 @@ fun GanymedePlayerScreen(
         player.playWhenReady = true
 
         // Trigger chat immediately so chat appears in parallel with video start!
-        viewModel.onPlaybackPositionUpdate(vod.id, startPos / 1000.0)
+        if (youtube == null) viewModel.onPlaybackPositionUpdate(vod.id, startPos / 1000.0)
     }
 
     // Poll ExoPlayer position every 500ms to sync chat & periodically persist playback place
@@ -495,7 +517,7 @@ fun GanymedePlayerScreen(
             val currentMs = exoPlayer.currentPosition
             val currentSec = currentMs / 1000.0
             if (exoPlayer.isPlaying || currentSec > 0.0) {
-                viewModel.onPlaybackPositionUpdate(vod.id, currentSec)
+                if (youtube == null) viewModel.onPlaybackPositionUpdate(vod.id, currentSec)
 
                 val nowSec = currentMs / 1000L
                 if (nowSec > 0L && kotlin.math.abs(nowSec - lastSavedSec) >= 5L) {
@@ -554,8 +576,8 @@ fun GanymedePlayerScreen(
                 modifier = Modifier.weight(1f)
             )
 
-            // Quick Show / Hide Chat button
-            IconButton(
+            // Quick Show / Hide Chat button (YouTube videos have no chat)
+            if (youtube == null) IconButton(
                 onClick = {
                     if (config.displayMode == ChatDisplayMode.HIDDEN) {
                         viewModel.updateLayout { it.copy(displayMode = lastVisibleMode) }
@@ -573,7 +595,7 @@ fun GanymedePlayerScreen(
             }
 
             // One-tap button to swap chat side (left / right, or top / bottom in portrait)
-            if (config.displayMode != ChatDisplayMode.HIDDEN) {
+            if (youtube == null && config.displayMode != ChatDisplayMode.HIDDEN) {
                 IconButton(
                     onClick = {
                         viewModel.updateLayout {
@@ -730,7 +752,7 @@ fun GanymedePlayerScreen(
 
         val chatBackground = Modifier.background(Color(0xFF121216))
 
-        when (config.displayMode) {
+        when (if (youtube != null) ChatDisplayMode.HIDDEN else config.displayMode) {
             ChatDisplayMode.HIDDEN -> VideoPlayer(Modifier.fillMaxSize())
 
             ChatDisplayMode.SIDE_BY_SIDE -> if (isPortrait) {
@@ -808,7 +830,7 @@ private fun sourceQualityLabel(resolution: String?): String {
 }
 
 @OptIn(UnstableApi::class)
-private fun buildMediaSession(context: Context, player: Player): MediaSession {
+private fun buildMediaSession(context: Context, player: Player, artworkClient: OkHttpClient): MediaSession {
     // Tapping the notification brings the app (and the playing video) back
     val openApp = PendingIntent.getActivity(
         context,
@@ -820,7 +842,7 @@ private fun buildMediaSession(context: Context, player: Player): MediaSession {
     val bitmapLoader = CacheBitmapLoader(
         DataSourceBitmapLoader(
             DataSourceBitmapLoader.DEFAULT_EXECUTOR_SERVICE.get(),
-            OkHttpDataSource.Factory(GanymedeApi.activeClient)
+            OkHttpDataSource.Factory(artworkClient)
         )
     )
     return MediaSession.Builder(context, player)

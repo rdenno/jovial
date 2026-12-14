@@ -2,9 +2,10 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { createPortal } from 'react-dom'
 import { Eye, EyeOff, Loader2, MoreVertical, Trash2 } from 'lucide-react'
 import { clsx } from 'clsx'
-import { useCapabilities, useDeleteVod, useSetWatched } from '../api/hooks'
+import { useCapabilities, useDeleteVod, useDeleteYoutube, useSetWatched, useSetYoutubeWatched } from '../api/hooks'
 import { deleteErrorMessage } from '../api/sync'
 import type { ProgressItem, Vod } from '../api/types'
+import { deleteYoutubeErrorMessage, type YoutubeVideo } from '../api/youtube'
 
 interface Props {
   vod: Vod
@@ -16,6 +17,30 @@ interface Props {
   className?: string
 }
 
+interface YoutubeProps {
+  video: YoutubeVideo
+  progress?: ProgressItem
+  mode?: 'full' | 'delete-only'
+  onDeleted?: () => void
+  className?: string
+}
+
+interface CoreProps {
+  title: string
+  watched: boolean
+  mode: 'full' | 'delete-only'
+  canDelete: boolean
+  onSetWatched: (watched: boolean) => void
+  /** Runs the deletion; `onSuccess` is called once the server confirmed. */
+  onDelete: (onSuccess: () => void) => void
+  deletePending: boolean
+  deleteError: string | null
+  resetDelete: () => void
+  deleteNote: string
+  onDeleted?: () => void
+  className?: string
+}
+
 const MENU_W = 208
 const MENU_H_ESTIMATE = 96
 
@@ -23,6 +48,61 @@ export function VodMenu({ vod, progress, mode = 'full', onDeleted, className }: 
   const caps = useCapabilities()
   const setWatched = useSetWatched()
   const del = useDeleteVod()
+  return (
+    <ItemMenu
+      title={vod.title}
+      watched={!!progress?.watched}
+      mode={mode}
+      canDelete={caps.delete}
+      onSetWatched={(watched) => setWatched.mutate({ vod, watched })}
+      onDelete={(onSuccess) => del.mutate(vod, { onSuccess })}
+      deletePending={del.isPending}
+      deleteError={del.isError ? deleteErrorMessage(del.error) : null}
+      resetDelete={del.reset}
+      deleteNote="This permanently deletes the video, chat and thumbnails from the server."
+      onDeleted={onDeleted}
+      className={className}
+    />
+  )
+}
+
+/** Same menu for a YouTube video (Delete only when the server has YOUTUBE_DELETE on). */
+export function YoutubeMenu({ video, progress, mode = 'full', onDeleted, className }: YoutubeProps) {
+  const caps = useCapabilities()
+  const setWatched = useSetYoutubeWatched()
+  const del = useDeleteYoutube()
+  return (
+    <ItemMenu
+      title={video.title}
+      watched={!!progress?.watched}
+      mode={mode}
+      canDelete={caps.youtubeDelete}
+      onSetWatched={(watched) => setWatched.mutate({ video, watched })}
+      onDelete={(onSuccess) => del.mutate(video, { onSuccess })}
+      deletePending={del.isPending}
+      deleteError={del.isError ? deleteYoutubeErrorMessage(del.error) : null}
+      resetDelete={del.reset}
+      deleteNote="This permanently deletes the video file, its info and thumbnail from the server."
+      onDeleted={onDeleted}
+      className={className}
+    />
+  )
+}
+
+function ItemMenu({
+  title: itemTitle,
+  watched,
+  mode,
+  canDelete,
+  onSetWatched,
+  onDelete,
+  deletePending,
+  deleteError,
+  resetDelete,
+  deleteNote,
+  onDeleted,
+  className,
+}: CoreProps) {
   const [open, setOpen] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const [pos, setPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 })
@@ -84,10 +164,8 @@ export function VodMenu({ vod, progress, mode = 'full', onDeleted, className }: 
     if (e.key !== 'Tab') e.preventDefault()
   }
 
-  const canDelete = caps.delete
   if (mode === 'delete-only' && !canDelete) return null
 
-  const watched = !!progress?.watched
   const stop = (e: React.SyntheticEvent) => e.stopPropagation()
 
   return (
@@ -95,7 +173,7 @@ export function VodMenu({ vod, progress, mode = 'full', onDeleted, className }: 
       <button
         ref={btn}
         type="button"
-        aria-label={`Actions for ${vod.title || 'video'}`}
+        aria-label={`Actions for ${itemTitle || 'video'}`}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
@@ -123,7 +201,7 @@ export function VodMenu({ vod, progress, mode = 'full', onDeleted, className }: 
               <MenuItem
                 onClick={() => {
                   close(true)
-                  setWatched.mutate({ vod, watched: !watched })
+                  onSetWatched(!watched)
                 }}
               >
                 {watched ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
@@ -135,7 +213,7 @@ export function VodMenu({ vod, progress, mode = 'full', onDeleted, className }: 
                 danger
                 onClick={() => {
                   close()
-                  del.reset()
+                  resetDelete()
                   setConfirming(true)
                 }}
               >
@@ -150,19 +228,18 @@ export function VodMenu({ vod, progress, mode = 'full', onDeleted, className }: 
       {confirming &&
         createPortal(
           <ConfirmDelete
-            title={vod.title || 'Untitled'}
-            pending={del.isPending}
-            error={del.isError ? deleteErrorMessage(del.error) : null}
+            title={itemTitle || 'Untitled'}
+            note={deleteNote}
+            pending={deletePending}
+            error={deleteError}
             onCancel={() => {
               setConfirming(false)
               btn.current?.focus()
             }}
             onConfirm={() =>
-              del.mutate(vod, {
-                onSuccess: () => {
-                  setConfirming(false)
-                  onDeleted?.()
-                },
+              onDelete(() => {
+                setConfirming(false)
+                onDeleted?.()
               })
             }
           />,
@@ -190,12 +267,14 @@ function MenuItem({ children, onClick, danger }: { children: React.ReactNode; on
 
 function ConfirmDelete({
   title,
+  note,
   pending,
   error,
   onCancel,
   onConfirm,
 }: {
   title: string
+  note: string
   pending: boolean
   error: string | null
   onCancel: () => void
@@ -251,7 +330,7 @@ function ConfirmDelete({
         </h2>
         <p className="mt-2 line-clamp-3 break-words text-sm font-medium text-accent">{title}</p>
         <p id={descId} className="mt-2 text-sm text-muted">
-          This permanently deletes the video, chat and thumbnails from the server.
+          {note}
         </p>
         {error && (
           <p role="alert" className="mt-3 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-300">

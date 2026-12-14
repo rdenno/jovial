@@ -9,6 +9,7 @@ import { Readable } from "node:stream";
 import { createMediaHandler, statMediaFile } from "./media.js";
 import { isQuality, type Transcoder } from "./transcode.js";
 import { deleteGanymedeVod, type GanymedeConfig } from "./ganymede.js";
+import { YT_ID_RE, type YoutubeIndex } from "./youtube.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -27,7 +28,13 @@ export function createApp(
   store: Store,
   token: string,
   log: (line: string) => void = console.log,
-  opts: { mediaRoot?: string; ganymede?: GanymedeConfig; transcoder?: Transcoder } = {},
+  opts: {
+    mediaRoot?: string;
+    ganymede?: GanymedeConfig;
+    transcoder?: Transcoder;
+    /** YouTube library: the scanner/index (it knows YOUTUBE_ROOT) and whether DELETE is enabled (YOUTUBE_DELETE=1). */
+    youtube?: { index: YoutubeIndex; allowDelete?: boolean };
+  } = {},
 ) {
   const app = new Hono();
 
@@ -145,47 +152,107 @@ export function createApp(
   app.put("/v1/progress/:key", limit, write);
   app.post("/v1/progress/:key", limit, write);
 
-  const media = createMediaHandler(opts.mediaRoot);
-  app.on(["GET", "HEAD"], "/v1/media/ganymede/*", media);
-
+  // Media and lower qualities, per source: /v1/media/<source>/<path> and /v1/hls/<source>/<path>/<quality>/...
+  const roots: Record<string, string | undefined> = { ganymede: opts.mediaRoot, youtube: opts.youtube?.index.root };
   const ganymede = opts.ganymede && opts.ganymede.url && opts.ganymede.apiKey ? opts.ganymede : undefined;
+  const transcoder = opts.transcoder && Object.values(roots).some(Boolean) ? opts.transcoder : undefined;
 
-  // Lower qualities as HLS: /v1/hls/ganymede/<media path>/<360p|audio>/index.m3u8 and .../<n>.ts
-  const HLS_PREFIX = "/v1/hls/ganymede/";
-  const transcoder = opts.mediaRoot ? opts.transcoder : undefined;
-  app.get(`${HLS_PREFIX}*`, async (c) => {
-    if (!transcoder || !opts.mediaRoot) return c.json({ error: "not_found" }, 404);
-    const rest = new URL(c.req.url).pathname.slice(HLS_PREFIX.length);
-    const m = /^(.+)\/([^/]+)\/(index\.m3u8|(\d{1,7})\.ts)$/.exec(rest);
-    if (!m || !isQuality(m[2])) return c.json({ error: "not_found" }, 404);
-    const media = await statMediaFile(opts.mediaRoot, m[1]);
-    if (media === "invalid") return c.json({ error: "invalid_path" }, 400);
-    if (media === "missing") return c.json({ error: "not_found" }, 404);
-    if (m[4] === undefined) {
-      const playlist = await transcoder.playlist(media);
-      if (!playlist) return c.json({ error: "duration_unknown" }, 422);
-      return c.body(playlist, 200, {
-        "Content-Type": "application/vnd.apple.mpegurl",
-        "Cache-Control": "private, no-cache",
+  for (const [source, root] of Object.entries(roots)) {
+    app.on(["GET", "HEAD"], `/v1/media/${source}/*`, createMediaHandler(root, `/v1/media/${source}/`));
+
+    // Lower qualities as HLS: /v1/hls/<source>/<media path>/<360p|audio>/index.m3u8 and .../<n>.ts
+    const hlsPrefix = `/v1/hls/${source}/`;
+    app.get(`${hlsPrefix}*`, async (c) => {
+      if (!transcoder || !root) return c.json({ error: "not_found" }, 404);
+      const rest = new URL(c.req.url).pathname.slice(hlsPrefix.length);
+      const m = /^(.+)\/([^/]+)\/(index\.m3u8|(\d{1,7})\.ts)$/.exec(rest);
+      if (!m || !isQuality(m[2])) return c.json({ error: "not_found" }, 404);
+      const media = await statMediaFile(root, m[1]);
+      if (media === "invalid") return c.json({ error: "invalid_path" }, 400);
+      if (media === "missing") return c.json({ error: "not_found" }, 404);
+      if (m[4] === undefined) {
+        const playlist = await transcoder.playlist(media);
+        if (!playlist) return c.json({ error: "duration_unknown" }, 422);
+        return c.body(playlist, 200, {
+          "Content-Type": "application/vnd.apple.mpegurl",
+          "Cache-Control": "private, no-cache",
+        });
+      }
+      let seg: string | null;
+      try {
+        seg = await transcoder.segment(media, m[2], Number(m[4]));
+      } catch (e) {
+        return c.json({ error: "transcode_failed", message: (e as Error).message.slice(0, 200) }, 503);
+      }
+      if (!seg) return c.json({ error: "not_found" }, 404);
+      const size = (await stat(seg)).size;
+      return new Response(Readable.toWeb(createReadStream(seg)) as ReadableStream, {
+        status: 200,
+        headers: { "Content-Type": "video/mp2t", "Content-Length": String(size), "Cache-Control": "private, max-age=600" },
       });
-    }
-    let seg: string | null;
-    try {
-      seg = await transcoder.segment(media, m[2], Number(m[4]));
-    } catch (e) {
-      return c.json({ error: "transcode_failed", message: (e as Error).message.slice(0, 200) }, 503);
-    }
-    if (!seg) return c.json({ error: "not_found" }, 404);
-    const size = (await stat(seg)).size;
-    return new Response(Readable.toWeb(createReadStream(seg)) as ReadableStream, {
-      status: 200,
-      headers: { "Content-Type": "video/mp2t", "Content-Length": String(size), "Cache-Control": "private, max-age=600" },
     });
-  });
+  }
 
   app.get("/v1/capabilities", (c) =>
-    c.json({ delete: !!ganymede, media: !!opts.mediaRoot, transcode: !!transcoder, qualities: transcoder ? ["360p", "audio"] : [] }),
+    c.json({
+      delete: !!ganymede,
+      media: !!opts.mediaRoot,
+      transcode: !!transcoder,
+      qualities: transcoder ? ["360p", "audio"] : [],
+      youtube: !!yt,
+      youtubeDelete: !!yt && !!opts.youtube?.allowDelete,
+    }),
   );
+
+  // YouTube library (files from Pinchflat / yt-dlp, indexed by youtube.ts)
+  const yt = opts.youtube?.index;
+  const ytOff = (c: import("hono").Context) => c.json({ error: "not_found" }, 404);
+
+  app.get("/v1/sources/youtube/channels", (c) => (yt ? c.json({ items: yt.channels() }) : ytOff(c)));
+
+  app.get("/v1/sources/youtube/videos", (c) => {
+    if (!yt) return ytOff(c);
+    const intParam = (name: string, def: number): number | null => {
+      const raw = c.req.query(name);
+      if (raw === undefined || raw === "") return def;
+      return /^\d{1,9}$/.test(raw) ? Number(raw) : null;
+    };
+    const limitRaw = intParam("limit", 50);
+    const offset = intParam("offset", 0);
+    if (limitRaw === null) return c.json({ error: "limit must be an integer" }, 400);
+    if (offset === null) return c.json({ error: "offset must be an integer >= 0" }, 400);
+    const limit = Math.min(200, Math.max(1, limitRaw));
+    return c.json(yt.list({ channel: c.req.query("channel") || undefined, q: c.req.query("q")?.trim() || undefined, limit, offset }));
+  });
+
+  app.get("/v1/sources/youtube/videos/:id", (c) => {
+    if (!yt) return ytOff(c);
+    const v = YT_ID_RE.test(c.req.param("id")) ? yt.get(c.req.param("id")) : null;
+    return v ? c.json(v) : c.json({ error: "not_found" }, 404);
+  });
+
+  app.post("/v1/sources/youtube/rescan", (c) => {
+    if (!yt) return ytOff(c);
+    return c.json({ started: yt.rescan() }, 202);
+  });
+
+  app.delete("/v1/vods/youtube/:id", async (c) => {
+    const id = c.req.param("id");
+    if (!YT_ID_RE.test(id)) return c.json({ error: "invalid id" }, 400);
+    if (!yt || !opts.youtube?.allowDelete) return c.json({ error: "delete_not_configured" }, 501);
+    try {
+      if (!(await yt.remove(id))) {
+        log(`delete youtube ${id}: not_found`);
+        return c.json({ error: "not_found" }, 404);
+      }
+    } catch (e) {
+      log(`delete youtube ${id}: failed (${(e as NodeJS.ErrnoException).code ?? (e as Error).message})`);
+      return c.json({ error: "delete_failed" }, 500);
+    }
+    store.delete(`youtube:${id}`);
+    log(`delete youtube ${id}: deleted`);
+    return c.body(null, 204);
+  });
 
   app.delete("/v1/vods/ganymede/:id", async (c) => {
     const id = c.req.param("id");

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { queryKeys } from '../api/hooks'
 import { beaconProgress, DEVICE, getProgress, putProgress, vodKey } from '../api/sync'
+import { ytKey } from '../api/youtube'
 import type { ProgressItem, ProgressWrite } from '../api/types'
 import { isResumable } from './format'
 
@@ -24,6 +25,8 @@ interface Options {
   ready: boolean
   /** Explicit start time from ?t= (seconds); wins over synced progress. */
   startAt: number | null
+  /** Which library the id belongs to (progress key prefix and cache). Default: Ganymede. */
+  source?: 'ganymede' | 'youtube'
 }
 
 /**
@@ -31,8 +34,10 @@ interface Options {
  * ~10 s while playing, on pause, after a seek settles, and when the page is hidden/closed.
  * Sync failures only flip the status indicator; they never touch playback.
  */
-export function useProgressSync({ vodId, videoRef, durationSec, ready, startAt }: Options) {
+export function useProgressSync({ vodId, videoRef, durationSec, ready, startAt, source = 'ganymede' }: Options) {
   const qc = useQueryClient()
+  const keyOf = source === 'youtube' ? ytKey : vodKey
+  const cacheKey = source === 'youtube' ? queryKeys.ytProgress : queryKeys.progress
   const [status, setStatus] = useState<SyncStatus>('idle')
   const [resumedAtSec, setResumedAtSec] = useState<number | null>(null)
   const resolved = useRef(false) // resume decision applied; safe to start pushing
@@ -64,10 +69,10 @@ export function useProgressSync({ vodId, videoRef, durationSec, ready, startAt }
 
   const mirrorToCache = useCallback(
     (body: ProgressWrite) => {
-      qc.setQueryData<Map<string, ProgressItem>>(queryKeys.progress, (old) => {
+      qc.setQueryData<Map<string, ProgressItem>>(cacheKey, (old) => {
         const next = new Map(old ?? [])
         next.set(vodId, {
-          key: vodKey(vodId),
+          key: keyOf(vodId),
           position_ms: body.position_ms,
           duration_ms: body.duration_ms ?? null,
           watched: body.watched ?? false,
@@ -77,7 +82,7 @@ export function useProgressSync({ vodId, videoRef, durationSec, ready, startAt }
         return next
       })
     },
-    [qc, vodId],
+    [qc, vodId, cacheKey, keyOf],
   )
 
   const push = useCallback(
@@ -88,11 +93,11 @@ export function useProgressSync({ vodId, videoRef, durationSec, ready, startAt }
       lastPushed.current = body.position_ms
       mirrorToCache(body)
       setStatus('saving')
-      putProgress(vodKey(vodId), body)
+      putProgress(keyOf(vodId), body)
         .then(() => setStatus('ok'))
         .catch(() => setStatus('error'))
     },
-    [build, mirrorToCache, vodId],
+    [build, mirrorToCache, vodId, keyOf],
   )
 
   // Resume
@@ -136,7 +141,7 @@ export function useProgressSync({ vodId, videoRef, durationSec, ready, startAt }
           apply()
         }
       }, RESUME_WAIT_MS)
-      getProgress(vodKey(vodId), ctrl.signal)
+      getProgress(keyOf(vodId), ctrl.signal)
         .then((item) => {
           if (cancelled || target !== null) return
           setStatus('ok')
@@ -165,7 +170,7 @@ export function useProgressSync({ vodId, videoRef, durationSec, ready, startAt }
       ctrl.abort()
       video.removeEventListener('loadedmetadata', onMeta)
     }
-  }, [ready, vodId, startAt, videoRef])
+  }, [ready, vodId, startAt, videoRef, keyOf])
 
   // Push triggers
   useEffect(() => {
@@ -191,7 +196,7 @@ export function useProgressSync({ vodId, videoRef, durationSec, ready, startAt }
 
     const beacon = () => {
       const body = build()
-      if (body) beaconProgress(vodKey(vodId), body)
+      if (body) beaconProgress(keyOf(vodId), body)
     }
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') beacon()
@@ -215,7 +220,7 @@ export function useProgressSync({ vodId, videoRef, durationSec, ready, startAt }
       // Leaving the player (route change): save where we stopped.
       push(true)
     }
-  }, [ready, vodId, videoRef, push, build])
+  }, [ready, vodId, videoRef, push, build, keyOf])
 
   const startOver = useCallback(() => {
     const v = videoRef.current
