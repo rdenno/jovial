@@ -81,19 +81,37 @@ Code: `src/ganymede.ts`, route in `src/app.ts`, tests in `test/delete.test.ts` (
 ## YouTube library (Pinchflat)
 
 [Pinchflat](https://github.com/kieraneglin/pinchflat) downloads new uploads of chosen channels with yt-dlp into a
-folder. Point `YOUTUBE_ROOT` at that folder (mounted read-only into this container) and the clients can browse and play
+folder. Point `YOUTUBE_ROOT` at that folder (mount it read-write if `YOUTUBE_DELETE` is on, read-only otherwise) and the clients can browse and play
 them. In Pinchflat use an output template that puts the info file next to the video, for example
 `/{{ source_custom_name }}/{{ upload_yyyy_mm_dd }} {{ title }}/{{ title }} [{{ id }}].{{ ext }}`, and turn on
 "Download metadata" (the `.info.json`) and thumbnails. The folder layout does not matter to Jovial: every
 `<name>.info.json` at any depth that has a video file (`.mp4`, `.m4v`, `.mkv`, `.webm`, `.mov`, `.m4a`, `.mp3`, `.opus`)
 with the same base name beside it is one video; `.part`, `.ytdl` and `.f123.*` files are ignored, so a video appears
-once its download has finished. A thumbnail is the same base name with `.jpg`, `.jpeg`, `.webp` or `.png`.
+once its download has finished. A thumbnail is the same base name, or the base name plus `-thumb` (Pinchflat's naming), with `.jpg`, `.jpeg`,
+`.webp` or `.png`.
 
 The scanner runs at start and every `YOUTUBE_SCAN_SEC` seconds (also on `POST /v1/sources/youtube/rescan`), keeps
 the fields it needs in the `youtube_videos` table, skips files whose size and mtime did not change, and drops rows whose
 files are gone. Scans never overlap and one summary line is logged per scan. If the root cannot be read (for example an
 unmounted volume) the index is left as it is. Videos stream through the same code as Ganymede's
 (`/v1/media/youtube/<path>`, Range, ETag) and get 360p/audio HLS at `/v1/hls/youtube/<path>/<quality>/index.m3u8`.
-Watch progress uses the key `youtube:<videoId>`. Pinchflat's own database is not touched: a video deleted through
-`DELETE /v1/vods/youtube/{id}` can be downloaded again if Pinchflat is set to re-download missing media, so enable
-"keep a record of downloads" there. Code: `src/youtube.ts`, routes in `src/app.ts`, tests in `test/youtube.test.ts`.
+Watch progress uses the key `youtube:<videoId>`. Pinchflat's own database is not touched by a delete. Pinchflat still
+counts the video as downloaded, so it does not fetch it again unless the media profile has a "Redownload delay" set. Code: `src/youtube.ts`, routes in `src/app.ts`, tests in `test/youtube.test.ts`.
+
+### Only some videos of a channel (description filter)
+
+Pinchflat can filter a source by title, duration and date, but not by description. For that, use its lifecycle
+hook: [`deploy/pinchflat/lifecycle`](../deploy/pinchflat/lifecycle) runs before each download and refuses videos whose
+description lacks a given text, which makes Pinchflat mark them "prevent download" for good. Copy it to
+`<pinchflat config>/extras/user-scripts/lifecycle` (executable), and next to it a `description-filters.json` that maps a
+source's custom name (or its Pinchflat id) to the text, like
+[`description-filters.example.json`](../deploy/pinchflat/description-filters.example.json):
+
+```json
+{ "Northernlion": "This is fresh for YouTube content" }
+```
+
+The match is case-insensitive. If the description Pinchflat indexed lacks the text, the script asks yt-dlp for the
+full description before deciding, and lets the video through if that lookup fails. Decisions are logged to
+`/config/logs/description-filter.log`. Sources not in the file download normally. Set a download cutoff date on the
+source so only new uploads are checked.

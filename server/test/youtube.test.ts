@@ -20,7 +20,7 @@ after(() => {
   try { rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
 });
 
-interface Spec { id: string; title: string; channelId?: string; channel?: string; date?: string; ts?: number; thumb?: boolean; ext?: string; chapters?: boolean; dir?: string }
+interface Spec { id: string; title: string; channelId?: string; channel?: string; date?: string; ts?: number; thumb?: boolean | "pinchflat"; ext?: string; chapters?: boolean; dir?: string }
 
 /** Writes `<dir>/<base>.info.json`, a media file and optionally a thumbnail. */
 function addVideo(root: string, s: Spec) {
@@ -45,7 +45,8 @@ function addVideo(root: string, s: Spec) {
   info.chapters = s.chapters ? [{ start_time: 0, end_time: 5, title: "Intro" }, { start_time: 5, end_time: 12.5, title: "Rest" }] : null;
   writeFileSync(`${base}.info.json`, JSON.stringify(info));
   copyFileSync(FIXTURE, `${base}${s.ext ?? ".mp4"}`);
-  if (s.thumb !== false) writeFileSync(`${base}.jpg`, "jpgdata");
+  if (s.thumb === "pinchflat") writeFileSync(`${base}-thumb.jpg`, "jpgdata");
+  else if (s.thumb !== false) writeFileSync(`${base}.jpg`, "jpgdata");
   return { dir, base };
 }
 
@@ -114,6 +115,14 @@ test("scan: indexes videos, ignores unfinished downloads, any folder depth", asy
   assert.equal(body.items[1].thumbPath, null);
   assert.deepEqual(body.items[1].chapters, []);
   assert.equal(body.items[0].mediaPath, "x/y/z/deep/Deep%20%5Bvid00000003%5D.mp4");
+});
+
+test("scan: Pinchflat's <name>-thumb.jpg thumbnails are found", async () => {
+  const { root, index, req } = setup();
+  addVideo(root, { id: "pfthumb0001", title: "Pf", thumb: "pinchflat" });
+  await index.scan();
+  const v = await (await req("/v1/sources/youtube/videos/pfthumb0001")).json();
+  assert.equal(v.thumbPath, "Chan%20A/2026-01-01%20Pf/Pf%20%5Bpfthumb0001%5D-thumb.jpg");
 });
 
 test("listing: channel filter, search, paging, limit clamp, validation", async () => {

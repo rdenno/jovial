@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+# Pinchflat lifecycle hook (see the Pinchflat wiki, "lifecycle scripts").
+# Called as: lifecycle <event_type> <json>. For media_pre_download, a non-zero exit makes Pinchflat set
+# prevent_download on the media item, so it is skipped now and later.
+#
+# Description filters: description-filters.json next to this script maps a source (its Pinchflat id, or
+# its custom name / collection name, case-insensitive) to text that must appear in the video description:
+#   { "Northernlion": "This is fresh for YouTube content" }
+# Sources not listed download normally.
+import json, os, subprocess, sys, datetime
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LOG = "/config/logs/description-filter.log"
+
+
+def log(msg):
+    try:
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(f"{datetime.datetime.now().isoformat(timespec='seconds')} {msg}\n")
+    except OSError:
+        pass
+
+
+def main():
+    if len(sys.argv) < 3 or sys.argv[1] != "media_pre_download":
+        return 0
+    try:
+        with open(os.path.join(HERE, "description-filters.json"), encoding="utf-8") as f:
+            rules = {str(k).lower(): v for k, v in json.load(f).items()}
+    except (OSError, ValueError):
+        return 0
+    try:
+        item = json.loads(sys.argv[2])
+    except ValueError:
+        return 0
+    source = item.get("source") or {}
+    names = [item.get("source_id"), source.get("id"), source.get("custom_name"), source.get("collection_name")]
+    needle = next((rules[str(n).lower()] for n in names if n is not None and str(n).lower() in rules), None)
+    if needle is None:
+        return 0
+
+    title = item.get("title") or item.get("media_id")
+    desc = item.get("description") or ""
+    if needle.lower() not in desc.lower():
+        # The indexed description can be missing or shortened: ask YouTube for the full one.
+        url = item.get("original_url") or (f"https://www.youtube.com/watch?v={item['media_id']}" if item.get("media_id") else None)
+        if url:
+            try:
+                out = subprocess.run(["yt-dlp", "--skip-download", "--no-warnings", "--print", "description", url],
+                                     capture_output=True, text=True, timeout=120)
+                if out.returncode == 0:
+                    desc = out.stdout
+                else:
+                    log(f"ALLOW (lookup failed, rc={out.returncode}) {title}")
+                    return 0  # don't block a video just because the lookup failed
+            except Exception as e:  # noqa: BLE001
+                log(f"ALLOW (lookup error {e}) {title}")
+                return 0
+    if needle.lower() in desc.lower():
+        log(f"ALLOW {title}")
+        return 0
+    log(f"SKIP  {title}")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

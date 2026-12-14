@@ -31,7 +31,7 @@ Pinchflat (yt-dlp) ─► downloaded channel videos ─► jovial-server ─► 
 
 ### YouTube (optional, needs jovial-server)
 
-[Pinchflat](https://github.com/kieraneglin/pinchflat) downloads new uploads from the channels you pick into a folder. jovial-server scans that folder (`YOUTUBE_ROOT`) and serves the videos, thumbnails and metadata; both clients then show a **YouTube** tab next to the Twitch library, with channel chips, title search, the same ⋮ menu (mark watched / unwatched, delete when `YOUTUBE_DELETE=1`), progress sync and the Native / 360p / Audio only quality selector. YouTube videos have no chat. Setup is in [server/README.md](server/README.md).
+[Pinchflat](https://github.com/kieraneglin/pinchflat) downloads new uploads from the channels you pick into a folder. jovial-server scans that folder (`YOUTUBE_ROOT`) and serves the videos, thumbnails and metadata; both clients then show a **YouTube** tab next to the Twitch library, with channel chips, title search, the same ⋮ menu (mark watched / unwatched, delete when `YOUTUBE_DELETE=1`), progress sync and the Native / 360p / Audio only quality selector. YouTube videos have no chat. Setup is in [server/README.md](server/README.md), including a Pinchflat hook ([deploy/pinchflat](deploy/pinchflat)) that only downloads a channel's videos whose description contains a given text.
 
 Android only: immersive fullscreen, picture-in-picture, background playback with a media notification, a player volume slider and an option to ignore audio focus. Web only: keyboard shortcuts, sprite-thumbnail scrub preview, playback speed.
 

@@ -225,8 +225,9 @@ export function createYoutubeIndex(db: DatabaseSync, root: string, log: (line: s
             continue;
           }
           const mediaRel = rel(path.join(dir, base + mediaExt));
-          const thumbExt = THUMB_EXTS.find((e) => files.has(base + e));
-          const thumbRel = thumbExt ? rel(path.join(dir, base + thumbExt)) : null;
+          // yt-dlp writes "<base>.jpg"; Pinchflat names it "<base>-thumb.jpg"
+          const thumbName = ["", "-thumb"].flatMap((s) => THUMB_EXTS.map((e) => base + s + e)).find((n) => files.has(n));
+          const thumbRel = thumbName ? rel(path.join(dir, thumbName)) : null;
 
           // Unchanged files: find the row by media path (id unknown without parsing)
           const known = byMedia.get(mediaRel);
