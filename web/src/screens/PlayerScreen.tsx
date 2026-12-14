@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
-import { ArrowLeft, Loader2, TriangleAlert, X } from 'lucide-react'
+import { ArrowLeft, Headphones, Loader2, TriangleAlert, X } from 'lucide-react'
 import { clsx } from 'clsx'
-import { proxiedVideoUrl, videoUrl } from '../api/ganymede'
-import { useVod } from '../api/hooks'
+import { hlsVideoUrl, proxiedVideoUrl, thumbnailUrl, videoUrl, type Quality } from '../api/ganymede'
+import { useCapabilities, useVod } from '../api/hooks'
 import { ChatPanel } from '../components/ChatPanel'
 import { PlayerControls } from '../components/PlayerControls'
 import type { SpriteInfo } from '../components/SeekBar'
@@ -13,6 +13,7 @@ import { useChat } from '../lib/chat'
 import { useEmotes } from '../lib/emotes'
 import { formatDate, formatDuration } from '../lib/format'
 import { attachFragmentedMp4 } from '../lib/fmp4Mse'
+import { attachHls } from '../lib/hlsPlayer'
 import { useProgressSync } from '../lib/progress'
 import { CHAT_DEFAULTS, PLAYER_DEFAULTS, loadJson, saveJson, usePersistedState, type ChatSettings, type PlayerPrefs } from '../lib/storage'
 
@@ -34,6 +35,12 @@ function useMediaQuery(query: string) {
 
 type FsVideo = HTMLVideoElement & { webkitEnterFullscreen?: () => void }
 
+/** "720p60" -> "Native (720p60)"; Ganymede's "best"/"source" or nothing -> "Native". */
+function sourceQualityLabel(resolution: string | undefined | null): string {
+  const m = /^(\d{3,4}p\d*)/i.exec(resolution ?? '')
+  return m ? `Native (${m[1]})` : 'Native'
+}
+
 export default function PlayerScreen() {
   const { vodId } = useParams<{ vodId: string }>()
   const navigate = useNavigate()
@@ -54,6 +61,18 @@ export default function PlayerScreen() {
   useEffect(() => setUseFallback(false), [vodId])
   const src = useFallback || !primarySrc ? originalSrc : primarySrc
   const ready = !!vod && !!src
+
+  // Quality: the original file ("native", the default for every video) or a lower-quality HLS
+  // transcode from jovial-server. Switching keeps the position and play/pause state.
+  const caps = useCapabilities()
+  const [quality, setQuality] = useState<Quality>('source')
+  useEffect(() => setQuality('source'), [vodId])
+  const availableQualities = useMemo(
+    () => (vod ? (['360p', 'audio'] as const).filter((q) => caps.qualities.includes(q) && hlsVideoUrl(vod, q)) : []),
+    [vod, caps.qualities],
+  )
+  const hlsSrc = vod && quality !== 'source' ? hlsVideoUrl(vod, quality) : ''
+  const pendingRestore = useRef<{ time: number; play: boolean } | null>(null)
 
   const videoRef = useRef<HTMLVideoElement>(null)
   const containerRef = useRef<HTMLElement>(null)
@@ -84,13 +103,17 @@ export default function PlayerScreen() {
   const handleFail = useCallback(
     (message?: string) => {
       const v = videoRef.current
+      if (quality !== 'source') {
+        setVideoError(message || v?.error?.message || 'This quality could not be played.')
+        return
+      }
       if (v && !useFallback && primarySrc && originalSrc && src === primarySrc && v.readyState < 1) {
         setUseFallback(true)
         return
       }
       setVideoError(message || v?.error?.message || 'This video could not be played.')
     },
-    [useFallback, primarySrc, originalSrc, src],
+    [useFallback, primarySrc, originalSrc, src, quality],
   )
   const handleFailRef = useRef(handleFail)
   handleFailRef.current = handleFail
@@ -98,13 +121,36 @@ export default function PlayerScreen() {
     const v = videoRef.current
     if (!v || !ready) return
     setVideoError(null)
-    const handle = attachFragmentedMp4(v, src, {
-      forceNative: src !== primarySrc,
-      // Session expiry is surfaced app-wide by markSessionExpired(); don't also retry on another URL.
-      onError: (e) => (e.name === 'SessionExpiredError' ? setVideoError('Session expired.') : handleFailRef.current(e.message)),
-    })
-    return () => handle.destroy()
-  }, [ready, src, primarySrc])
+    // After a quality switch, continue where the previous source was.
+    const restore = pendingRestore.current
+    pendingRestore.current = null
+    const onMeta = () => {
+      if (!restore) return
+      v.currentTime = restore.time
+      if (restore.play) void v.play().catch(() => {})
+    }
+    if (restore) v.addEventListener('loadedmetadata', onMeta, { once: true })
+    const handle = hlsSrc
+      ? attachHls(v, hlsSrc, {
+          startAt: restore?.time,
+          onError: (e) => setVideoError(e.name === 'SessionExpiredError' ? 'Session expired.' : e.message),
+        })
+      : attachFragmentedMp4(v, src, {
+          forceNative: src !== primarySrc,
+          // Session expiry is surfaced app-wide by markSessionExpired(); don't also retry on another URL.
+          onError: (e) => (e.name === 'SessionExpiredError' ? setVideoError('Session expired.') : handleFailRef.current(e.message)),
+        })
+    return () => {
+      v.removeEventListener('loadedmetadata', onMeta)
+      handle.destroy()
+    }
+  }, [ready, src, primarySrc, hlsSrc])
+
+  const changeQuality = useCallback((q: Quality) => {
+    const v = videoRef.current
+    if (v && v.readyState >= 1) pendingRestore.current = { time: v.currentTime, play: !v.paused }
+    setQuality(q)
+  }, [])
 
   // Volume is remembered across videos and devices' sessions (localStorage).
   useEffect(() => {
@@ -307,12 +353,28 @@ export default function PlayerScreen() {
             />
           )}
 
+          {quality === 'audio' && (
+            <div className="pointer-events-none absolute inset-0 grid place-items-center overflow-hidden">
+              {thumbnailUrl(vod) && <img src={thumbnailUrl(vod)} alt="" className="absolute inset-0 size-full object-cover opacity-25 blur-sm" />}
+              <div className="relative flex items-center gap-2 rounded-full bg-black/60 px-4 py-2 text-sm text-white/90">
+                <Headphones className="size-4" />
+                Audio only
+              </div>
+            </div>
+          )}
+
           {videoError && (
             <div className="absolute inset-0 z-10 grid place-items-center bg-black/70 p-6 text-center">
               <div>
                 <TriangleAlert className="mx-auto mb-2 size-6 text-red-400" />
                 <p className="text-sm">{videoError}</p>
-                <p className="mt-1 text-xs text-white/60">If you were signed out, reload the page.</p>
+                {quality !== 'source' ? (
+                  <button onClick={() => changeQuality('source')} className="mt-2 text-sm font-semibold text-accent hover:underline">
+                    Switch back to native quality
+                  </button>
+                ) : (
+                  <p className="mt-1 text-xs text-white/60">If you were signed out, reload the page.</p>
+                )}
               </div>
             </div>
           )}
@@ -340,6 +402,10 @@ export default function PlayerScreen() {
             onToggleFullscreen={toggleFullscreen}
             visible={controlsVisible}
             onMenuOpen={setMenuOpen}
+            quality={quality}
+            sourceLabel={sourceQualityLabel(vod.resolution)}
+            availableQualities={availableQualities}
+            onQuality={changeQuality}
           />
         </div>
 

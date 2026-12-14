@@ -3,7 +3,11 @@ import { cors } from "hono/cors";
 import { bodyLimit } from "hono/body-limit";
 import { timingSafeEqual, createHash } from "node:crypto";
 import type { Store, Item } from "./db.js";
-import { createMediaHandler } from "./media.js";
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
+import { Readable } from "node:stream";
+import { createMediaHandler, statMediaFile } from "./media.js";
+import { isQuality, type Transcoder } from "./transcode.js";
 import { deleteGanymedeVod, type GanymedeConfig } from "./ganymede.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -23,7 +27,7 @@ export function createApp(
   store: Store,
   token: string,
   log: (line: string) => void = console.log,
-  opts: { mediaRoot?: string; ganymede?: GanymedeConfig } = {},
+  opts: { mediaRoot?: string; ganymede?: GanymedeConfig; transcoder?: Transcoder } = {},
 ) {
   const app = new Hono();
 
@@ -146,7 +150,42 @@ export function createApp(
 
   const ganymede = opts.ganymede && opts.ganymede.url && opts.ganymede.apiKey ? opts.ganymede : undefined;
 
-  app.get("/v1/capabilities", (c) => c.json({ delete: !!ganymede, media: !!opts.mediaRoot }));
+  // Lower qualities as HLS: /v1/hls/ganymede/<media path>/<360p|audio>/index.m3u8 and .../<n>.ts
+  const HLS_PREFIX = "/v1/hls/ganymede/";
+  const transcoder = opts.mediaRoot ? opts.transcoder : undefined;
+  app.get(`${HLS_PREFIX}*`, async (c) => {
+    if (!transcoder || !opts.mediaRoot) return c.json({ error: "not_found" }, 404);
+    const rest = new URL(c.req.url).pathname.slice(HLS_PREFIX.length);
+    const m = /^(.+)\/([^/]+)\/(index\.m3u8|(\d{1,7})\.ts)$/.exec(rest);
+    if (!m || !isQuality(m[2])) return c.json({ error: "not_found" }, 404);
+    const media = await statMediaFile(opts.mediaRoot, m[1]);
+    if (media === "invalid") return c.json({ error: "invalid_path" }, 400);
+    if (media === "missing") return c.json({ error: "not_found" }, 404);
+    if (m[4] === undefined) {
+      const playlist = await transcoder.playlist(media);
+      if (!playlist) return c.json({ error: "duration_unknown" }, 422);
+      return c.body(playlist, 200, {
+        "Content-Type": "application/vnd.apple.mpegurl",
+        "Cache-Control": "private, no-cache",
+      });
+    }
+    let seg: string | null;
+    try {
+      seg = await transcoder.segment(media, m[2], Number(m[4]));
+    } catch (e) {
+      return c.json({ error: "transcode_failed", message: (e as Error).message.slice(0, 200) }, 503);
+    }
+    if (!seg) return c.json({ error: "not_found" }, 404);
+    const size = (await stat(seg)).size;
+    return new Response(Readable.toWeb(createReadStream(seg)) as ReadableStream, {
+      status: 200,
+      headers: { "Content-Type": "video/mp2t", "Content-Length": String(size), "Cache-Control": "private, max-age=600" },
+    });
+  });
+
+  app.get("/v1/capabilities", (c) =>
+    c.json({ delete: !!ganymede, media: !!opts.mediaRoot, transcode: !!transcoder, qualities: transcoder ? ["360p", "audio"] : [] }),
+  );
 
   app.delete("/v1/vods/ganymede/:id", async (c) => {
     const id = c.req.param("id");

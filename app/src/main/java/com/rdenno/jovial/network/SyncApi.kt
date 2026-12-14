@@ -27,7 +27,9 @@ data class SyncItem(
 /** What the sync server can do, from GET /v1/capabilities. */
 data class SyncCapabilities(
     val delete: Boolean = false,
-    val media: Boolean = false
+    val media: Boolean = false,
+    /** Lower qualities the server can transcode to on demand, e.g. "360p" and "audio". */
+    val qualities: List<String> = emptyList()
 )
 
 /** Outcome of asking the sync server to delete a video. */
@@ -141,9 +143,13 @@ class SyncApi(baseUrl: String, private val token: String) {
             }
             val body = resp.body?.string() ?: return@use null
             val obj = JSONObject(body)
+            val qualities = obj.optJSONArray("qualities")
             SyncCapabilities(
                 delete = obj.optBoolean("delete", false),
-                media = obj.optBoolean("media", false)
+                media = obj.optBoolean("media", false),
+                qualities = if (qualities == null) emptyList() else {
+                    (0 until qualities.length()).mapNotNull { qualities.optString(it).ifBlank { null } }
+                }
             )
         }
     }

@@ -100,9 +100,27 @@ const VIDEOS_PREFIX = '/data/videos/'
  * MP4 header so Firefox shows the real duration. Empty when the path is not under /data/videos/.
  */
 export function proxiedVideoUrl(vod: Vod): string {
+  const rel = videoRelPath(vod)
+  return rel ? mediaUrl(`/media/${rel}`) : ''
+}
+
+/** Path of the video file below /data/videos/, or '' when it is elsewhere. */
+function videoRelPath(vod: Vod): string {
   const p = vod.video_path
   if (!p) return ''
   const withSlash = p.startsWith('/') ? p : `/${p}`
   if (!withSlash.startsWith(VIDEOS_PREFIX) || withSlash.length === VIDEOS_PREFIX.length) return ''
-  return mediaUrl(`/media/${withSlash.slice(VIDEOS_PREFIX.length)}`)
+  return withSlash.slice(VIDEOS_PREFIX.length)
+}
+
+/** Playback qualities: the original file, or one of jovial-server's on-demand transcodes. */
+export type Quality = 'source' | '360p' | 'audio'
+
+/**
+ * HLS playlist of a lower quality made by jovial-server (proxied at /hls/ to /v1/hls/ganymede/).
+ * Empty when the video file is not under /data/videos/.
+ */
+export function hlsVideoUrl(vod: Vod, quality: Exclude<Quality, 'source'>): string {
+  const rel = videoRelPath(vod)
+  return rel ? mediaUrl(`/hls/${rel}/${quality}/index.m3u8`) : ''
 }

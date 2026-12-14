@@ -24,6 +24,13 @@ export default defineConfig({
         rewrite: (path) => path.replace(/^\/media/, '/v1/media/ganymede'),
         headers: TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {},
       },
+      // jovial-server's on-demand 360p / audio-only HLS transcodes; the real proxy maps /hls/ the same way.
+      '/hls': {
+        target: SYNC,
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/hls/, '/v1/hls/ganymede'),
+        headers: TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {},
+      },
       '/sync': {
         target: SYNC,
         changeOrigin: true,

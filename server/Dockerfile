@@ -7,6 +7,8 @@ COPY src ./src
 RUN npm run build
 
 FROM node:24-alpine
+# ffmpeg makes the 360p / audio-only qualities (on-demand HLS transcoding)
+RUN apk add --no-cache ffmpeg
 ENV NODE_ENV=production PORT=4810 DB_PATH=/data/jovial.db
 WORKDIR /app
 COPY package.json package-lock.json ./

@@ -65,7 +65,7 @@ export function useProgressMap() {
   })
 }
 
-const NO_CAPS: Capabilities = { delete: false, media: false }
+const NO_CAPS: Capabilities = { delete: false, media: false, qualities: [] }
 
 /** What jovial-server can do. Any failure (old server, offline) means "nothing optional". */
 export function useCapabilities(): Capabilities {

@@ -13,6 +13,7 @@ import android.os.Build
 import android.util.Base64
 import android.util.Rational
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -36,6 +37,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.SpeakerNotesOff
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -108,6 +111,13 @@ fun GanymedePlayerScreen(
     val config by viewModel.layoutConfig.collectAsState()
     val messages by viewModel.chatMessages.collectAsState()
     val emoteCatalog by viewModel.emoteCatalog.collectAsState()
+    val capabilities by viewModel.capabilities.collectAsState()
+
+    // Every video starts at the native quality; 360p / audio only come from the sync server
+    var quality by remember(vod.id) { mutableStateOf(VideoQuality.SOURCE) }
+    val availableQualities = remember(vod.id, capabilities) {
+        VideoQuality.entries.filter { it == VideoQuality.SOURCE || viewModel.transcodeUrl(vod, it) != null }
+    }
 
     var showSettingsSheet by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
@@ -136,7 +146,8 @@ fun GanymedePlayerScreen(
         // Ask for the raw bytes: without a Range header OkHttp would otherwise request gzip, and a
         // server / proxy compressing (or caching a compressed copy of) the video can hand the
         // player data it can't recognise, while ranged reads of the same file work fine
-        val dataSourceFactory = OkHttpDataSource.Factory(GanymedeApi.mediaClient)
+        // (The client adds the sync token only on requests to the sync server: transcoded qualities)
+        val dataSourceFactory = OkHttpDataSource.Factory(viewModel.mediaHttpClient())
             .setDefaultRequestProperties(mapOf("Accept-Encoding" to "identity"))
         // The buffer lives on the Java heap, so cap it at a share of what this device allows
         val bufferBytes = (Runtime.getRuntime().maxMemory() * 0.4).toLong()
@@ -261,10 +272,21 @@ fun GanymedePlayerScreen(
     var freshConnectionRetried by remember(vod.id) { mutableStateOf(false) }
     var sourceErrorDetail by remember(vod.id) { mutableStateOf<String?>(null) }
     val useRenderedChatVideo by rememberUpdatedState(config.useRenderedChatVideo)
+    val currentQuality by rememberUpdatedState(quality)
     DisposableEffect(exoPlayer, vod.id) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 if (!isSourceError(error)) return
+                // A transcoded quality failed on the server: go back to the original file
+                if (currentQuality != VideoQuality.SOURCE) {
+                    Toast.makeText(
+                        context,
+                        "${currentQuality.label} isn't available right now, back to native quality",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    quality = VideoQuality.SOURCE
+                    return
+                }
                 val failedItem = exoPlayer.currentMediaItem ?: return
                 val failedUrl = failedItem.localConfiguration?.uri?.toString() ?: return
                 val position = exoPlayer.currentPosition
@@ -411,7 +433,23 @@ fun GanymedePlayerScreen(
 
     // Restore saved playback position and start video + chat sync immediately
     var syncChecked by remember(vod.id) { mutableStateOf(false) }
-    LaunchedEffect(vod.id, config.useRenderedChatVideo) {
+    var loadedOnce by remember(vod.id) { mutableStateOf(false) }
+    LaunchedEffect(vod.id, config.useRenderedChatVideo, quality) {
+        // Switching quality (or the rendered-chat source) later continues from the current spot
+        if (loadedOnce) {
+            val position = exoPlayer.currentPosition
+            val playing = exoPlayer.playWhenReady
+            val url = viewModel.transcodeUrl(vod, quality)
+                ?: vod.getFullVideoUrl(viewModel.serverUrl, config.useRenderedChatVideo)
+            val item = exoPlayer.currentMediaItem?.buildUpon()?.setUri(url)?.build()
+                ?: MediaItem.Builder().setUri(url).setMediaId(vod.id).build()
+            exoPlayer.setMediaItem(item, position)
+            playbackRecovery.onNewMediaLoaded()
+            exoPlayer.prepare()
+            player.playWhenReady = playing
+            return@LaunchedEffect
+        }
+
         // With sync on, adopt the sync server's position if another device watched further
         // recently (a 2 s timeout at most; failures are ignored)
         if (!syncChecked) {
@@ -425,7 +463,8 @@ fun GanymedePlayerScreen(
             0L
         }
 
-        val videoUrl = vod.getFullVideoUrl(viewModel.serverUrl, config.useRenderedChatVideo)
+        val videoUrl = viewModel.transcodeUrl(vod, quality)
+            ?: vod.getFullVideoUrl(viewModel.serverUrl, config.useRenderedChatVideo)
         val metadata = MediaMetadata.Builder()
             .setTitle(vod.title)
             .setArtist(vod.edges?.channel?.displayName?.ifBlank { null } ?: vod.edges?.channel?.name)
@@ -440,6 +479,7 @@ fun GanymedePlayerScreen(
             .setMediaMetadata(metadata)
             .build()
         exoPlayer.setMediaItem(mediaItem, startPos)
+        loadedOnce = true
         playbackRecovery.onNewMediaLoaded()
         exoPlayer.prepare()
         player.playWhenReady = true
@@ -550,6 +590,42 @@ fun GanymedePlayerScreen(
                 }
             }
 
+            // Quality: native (default), 360p, audio only
+            Box {
+                var qualityMenuOpen by remember { mutableStateOf(false) }
+                TextButton(onClick = { qualityMenuOpen = true }) {
+                    Text(
+                        text = if (quality == VideoQuality.AUDIO) "Audio" else quality.label,
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                DropdownMenu(expanded = qualityMenuOpen, onDismissRequest = { qualityMenuOpen = false }) {
+                    VideoQuality.entries.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(if (option == VideoQuality.SOURCE) sourceQualityLabel(vod.resolution) else option.label) },
+                            enabled = option in availableQualities,
+                            leadingIcon = {
+                                if (option == quality) Icon(Icons.Rounded.Check, contentDescription = "Selected")
+                                else Spacer(Modifier.size(24.dp))
+                            },
+                            onClick = {
+                                qualityMenuOpen = false
+                                quality = option
+                            }
+                        )
+                    }
+                    if (availableQualities.size <= 1) {
+                        Text(
+                            text = "Lower qualities need the sync server with transcoding on",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).widthIn(max = 220.dp)
+                        )
+                    }
+                }
+            }
+
             // Open full layout customization sheet
             IconButton(onClick = { showSettingsSheet = !showSettingsSheet }) {
                 Icon(Icons.Rounded.Tune, contentDescription = "Customize Layout", tint = Color.White)
@@ -623,6 +699,19 @@ fun GanymedePlayerScreen(
                     }
             ) {
                 VideoSurface(exoPlayer = exoPlayer, modifier = Modifier.fillMaxSize())
+                if (quality == VideoQuality.AUDIO) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(50))
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Headphones, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Audio only", color = Color.White, fontSize = 14.sp)
+                    }
+                }
                 overlayContent()
                 PlayerControlsOverlay(
                     player = player,
@@ -710,6 +799,12 @@ fun GanymedePlayerScreen(
             )
         }
     }
+}
+
+/** "720p60" -> "Native (720p60)"; Ganymede's "best" / "source" or nothing -> "Native". */
+private fun sourceQualityLabel(resolution: String?): String {
+    val match = Regex("^(\\d{3,4}p\\d*)", RegexOption.IGNORE_CASE).find(resolution.orEmpty())
+    return if (match != null) "Native (${match.groupValues[1]})" else "Native"
 }
 
 @OptIn(UnstableApi::class)

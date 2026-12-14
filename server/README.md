@@ -1,8 +1,15 @@
 # jovial-server
 
-Small watch-progress sync service for the Jovial clients (Android app and web UI), so a video started on one device resumes on another. API: [../docs/sync-api.md](../docs/sync-api.md).
+Optional companion service for the Jovial clients (the Android app and the web UI). It:
 
-Node 24, TypeScript, Hono, and the built-in `node:sqlite`. No native modules.
+- syncs **watch progress**, so a video started on one device resumes on another;
+- **deletes videos** through Ganymede's API;
+- **streams Ganymede's video files** with a corrected MP4 header (Firefox shows the real duration);
+- makes **360p and audio-only** versions on demand with ffmpeg, for the clients' quality selector.
+
+API: [../docs/sync-api.md](../docs/sync-api.md).
+
+Node 24, TypeScript, Hono, and the built-in `node:sqlite`. No native modules; transcoding needs `ffmpeg` / `ffprobe` on the PATH (the Docker image includes them).
 
 ## Configuration
 
@@ -14,6 +21,11 @@ Node 24, TypeScript, Hono, and the built-in `node:sqlite`. No native modules.
 | `MEDIA_ROOT` | (unset) | Directory with Ganymede's videos (mounted read-only). Enables `GET/HEAD /v1/media/ganymede/*`; unset means that route answers 404. |
 | `GANYMEDE_URL` | (unset) | Ganymede v5 base URL, e.g. `http://host.docker.internal:4800`. With `GANYMEDE_API_KEY` it enables `DELETE /v1/vods/ganymede/{id}`. |
 | `GANYMEDE_API_KEY` | (unset) | Ganymede API key with scope **`vod:admin`**. Never logged or returned. |
+| `TRANSCODE` | on | Lower qualities (`/v1/hls/*`). On when `MEDIA_ROOT` is set and ffmpeg is found; `off` disables. |
+| `TRANSCODE_MAX_JOBS` | `2` | ffmpeg processes at once; the least recently used is stopped to make room. |
+| `TRANSCODE_PRESET` | `veryfast` | x264 preset for 360p. Slower presets save bandwidth but need more CPU. |
+| `TRANSCODE_DIR` | `<tmp>/jovial-hls` | Scratch space for segments; emptied at start. A tmpfs works well. |
+| `FFMPEG_PATH` / `FFPROBE_PATH` | `ffmpeg` / `ffprobe` | |
 
 ## Run locally
 
@@ -40,6 +52,20 @@ relative path as Ganymede's `/data/videos/<path>`), with Range support. For `.mp
 fly so Firefox shows the real duration; the file on disk is never modified. Details in
 [../docs/sync-api.md](../docs/sync-api.md#media). To enable it, uncomment the read-only volume in `docker-compose.yml` and
 set `MEDIA_ROOT=/media/ganymede` in `.env`. Code: `src/media.ts` (route), `src/mp4.ts` (header patcher).
+
+## Lower qualities (360p, audio only)
+
+With `MEDIA_ROOT` set and ffmpeg available, the server offers each Ganymede video as HLS at `360p` (H.264, 30 fps,
+about 1 Mbit/s) and `audio` (AAC 128 kbit/s): `GET /v1/hls/ganymede/<path>/<quality>/index.m3u8`, with `<path>` as
+in the media route. Nothing is stored ahead of time. The playlist covers the whole video in 6-second segments, and
+one ffmpeg process per video and quality makes them as the player asks: it runs up to 2 minutes ahead of the player,
+then pauses; a seek outside what it has made restarts it at the new spot (the first segment takes a second or two),
+and it stops after 2 minutes without requests. Old segments are deleted as playback moves on.
+
+CPU: in testing, 360p of a 720p60 source encoded at about 8 to 10 times real time on a few cores with `veryfast`, so
+one viewer uses a fraction of a core on average; audio only is close to free. `GET /v1/capabilities` lists the qualities (`"qualities": ["360p", "audio"]`)
+so clients only offer what works. Code: `src/transcode.ts`, route in `src/app.ts`, tests in `test/transcode.test.ts`
+(they run ffmpeg on the fixture; skipped when ffmpeg is missing).
 
 ## Deleting videos
 

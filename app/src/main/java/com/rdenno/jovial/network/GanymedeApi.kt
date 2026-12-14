@@ -64,6 +64,19 @@ data class GanymedeVod(
         return buildMediaUrl(baseUrl, rawPath)
     }
 
+    /**
+     * jovial-server's on-demand HLS transcode of the video file at a lower [quality] ("360p" or
+     * "audio"), or null when the file is not under Ganymede's /data/videos/.
+     */
+    fun getTranscodeUrl(syncBaseUrl: String, quality: String): String? {
+        if (videoPath.isBlank() || videoPath.startsWith("http://") || videoPath.startsWith("https://")) return null
+        val withSlash = if (videoPath.startsWith("/")) videoPath else "/$videoPath"
+        val prefix = "/data/videos/"
+        if (!withSlash.startsWith(prefix) || withSlash.length == prefix.length) return null
+        val rel = withSlash.removePrefix(prefix).split("/").joinToString("/") { Uri.encode(it) }
+        return "${syncBaseUrl.trimEnd('/')}/v1/hls/ganymede/$rel/${Uri.encode(quality)}/index.m3u8"
+    }
+
     /** The HLS rendition, when the server has one; a fallback if the main file won't play. */
     fun getHlsVideoUrl(baseUrl: String): String? =
         videoHlsPath?.takeIf { it.isNotBlank() }?.let { buildMediaUrl(baseUrl, it) }

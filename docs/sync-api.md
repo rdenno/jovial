@@ -1,8 +1,9 @@
 # jovial-server API (v1)
 
 `jovial-server` is a small companion service for the Jovial clients (Android app and web UI).
-Today it stores **watch progress** so a video started on one device resumes on another.
-Later it will also aggregate **video sources** other than Ganymede (for example chosen YouTube channels).
+It stores **watch progress** so a video started on one device resumes on another, deletes videos through
+Ganymede, streams Ganymede's video files with a fixed MP4 header, and transcodes them to **360p / audio only**
+on demand. Later it may also aggregate **video sources** other than Ganymede (for example chosen YouTube channels).
 
 ## Basics
 - JSON over HTTP. Default port `4810`.
@@ -56,10 +57,13 @@ Validation errors: `400 {"error":"<message>"}`.
 ## Capabilities
 `GET /v1/capabilities` returns what this server can do, so clients can hide features:
 ```json
-{"delete": true, "media": false}
+{"delete": true, "media": true, "transcode": true, "qualities": ["360p", "audio"]}
 ```
 - `delete`: true when both `GANYMEDE_URL` and `GANYMEDE_API_KEY` are set.
 - `media`: true when `MEDIA_ROOT` is set.
+- `transcode`: true when `MEDIA_ROOT` is set, ffmpeg was found at startup and `TRANSCODE` is not `off`.
+- `qualities`: the lower qualities `/v1/hls` can make (empty when `transcode` is false). Older servers omit
+  `transcode` and `qualities`: treat that as none.
 
 ## Delete video
 `DELETE /v1/vods/ganymede/{id}` deletes a Ganymede VOD **including its video, chat and thumbnail files**, then removes
@@ -103,6 +107,26 @@ unchanged. The header (first 4 MB, up to the first `moof`) is read once and cach
 layout is not as expected the original bytes are served, and a file whose `mvhd` already has a duration is left alone;
 the patcher can never make a request fail. Range requests that overlap the header are served from the patched copy,
 the rest from disk.
+
+## Lower qualities (HLS)
+`GET /v1/hls/ganymede/{path}/{quality}/index.m3u8` and `GET /v1/hls/ganymede/{path}/{quality}/{n}.ts` serve a video
+from `MEDIA_ROOT` (same `{path}` as the media route) at a lower quality, made on demand by ffmpeg. Bearer token as
+for every `/v1` route; the segment URIs in the playlist are relative, so a proxy may mount the route anywhere.
+
+| `{quality}` | Contents |
+|---|---|
+| `360p` | H.264 Main, at most 360 lines (never upscaled), 30 fps, about 900 kbit/s; AAC stereo 96 kbit/s |
+| `audio` | AAC stereo 128 kbit/s, no video |
+
+- The playlist is a VOD playlist (`#EXT-X-PLAYLIST-TYPE:VOD`, `#EXT-X-ENDLIST`) covering the whole duration in
+  6-second MPEG-TS segments `0.ts`, `1.ts`, ... (the last one shorter). The duration comes from the MP4's `sidx`
+  index, else from ffprobe. `Content-Type: application/vnd.apple.mpegurl`, `Cache-Control: private, no-cache`.
+- Segment `n` starts at exactly `n * 6` seconds of the original video and its timestamps are original-video time,
+  so player positions match the native file (chat sync and progress keys are unchanged).
+- A segment request may wait a few seconds while ffmpeg starts at that position (up to 45 s before failing).
+- Errors: unknown quality or file `404`; bad path `400 {"error":"invalid_path"}`; `n` past the end `404`;
+  duration unknown `422 {"error":"duration_unknown"}`; ffmpeg failure or timeout
+  `503 {"error":"transcode_failed","message":"..."}`; transcoding off `404`.
 
 ## Sources (planned, not implemented)
 `GET /v1/sources` will list configured sources (`ganymede`, `youtube:<channel>` ...) and

@@ -1,6 +1,7 @@
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.js";
 import { openStore } from "./db.js";
+import { Transcoder, ffmpegAvailable } from "./transcode.js";
 
 const token = process.env.JOVIAL_TOKEN ?? "";
 if (!token.trim()) {
@@ -13,15 +14,34 @@ const dbPath = process.env.DB_PATH || "./data/jovial.db";
 const store = openStore(dbPath);
 const ganymedeUrl = process.env.GANYMEDE_URL?.trim();
 const ganymedeKey = process.env.GANYMEDE_API_KEY?.trim();
+const mediaRoot = process.env.MEDIA_ROOT || undefined;
+const ffmpeg = process.env.FFMPEG_PATH || "ffmpeg";
+const transcodeOff = /^(0|off|false|no)$/i.test(process.env.TRANSCODE?.trim() ?? "");
+let transcoder: Transcoder | undefined;
+if (mediaRoot && !transcodeOff) {
+  if (ffmpegAvailable(ffmpeg)) {
+    transcoder = new Transcoder({
+      ffmpeg,
+      ffprobe: process.env.FFPROBE_PATH || "ffprobe",
+      dir: process.env.TRANSCODE_DIR || undefined,
+      maxJobs: Number(process.env.TRANSCODE_MAX_JOBS) || undefined,
+      preset: process.env.TRANSCODE_PRESET || undefined,
+    });
+  } else {
+    console.log(`transcoding off: ${ffmpeg} not found`);
+  }
+}
 const app = createApp(store, token, console.log, {
-  mediaRoot: process.env.MEDIA_ROOT || undefined,
+  mediaRoot,
+  transcoder,
   ganymede: ganymedeUrl && ganymedeKey ? { url: ganymedeUrl, apiKey: ganymedeKey } : undefined,
 });
 const server = serve({ fetch: app.fetch, port }, (info) => {
-  console.log(`jovial-server listening on :${info.port} (db: ${dbPath}, media: ${process.env.MEDIA_ROOT || "off"}, delete: ${ganymedeUrl && ganymedeKey ? "on" : "off"})`);
+  console.log(`jovial-server listening on :${info.port} (db: ${dbPath}, media: ${process.env.MEDIA_ROOT || "off"}, delete: ${ganymedeUrl && ganymedeKey ? "on" : "off"}, transcode: ${transcoder ? "on" : "off"})`);
 });
 
 const shutdown = () => {
+  transcoder?.close();
   server.close(() => {
     store.close();
     process.exit(0);

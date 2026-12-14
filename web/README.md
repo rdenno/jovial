@@ -3,9 +3,11 @@
 A personal, fully custom web client for a self-hosted [Ganymede](https://github.com/Zibbp/ganymede) server
 (Twitch VOD archiver). It mirrors the Jovial Android app: a VOD library, a player with synced chat
 (Twitch, 7TV, BTTV and FFZ emotes, badges, username colors), and cross-device watch-progress sync
-through `jovial-server` (see `../docs/sync-api.md`).
+through `jovial-server` (see `../docs/sync-api.md`). It lives in the Jovial repository next to the Android app
+(`../app`) and jovial-server (`../server`).
 
-Stack: React 19, react-router 7, TanStack Query 5, Tailwind CSS 4, lucide-react, Vite 6, strict TypeScript 5.7.
+Stack: React 19, react-router 7, TanStack Query 5, Tailwind CSS 4, lucide-react, hls.js (lower qualities only),
+Vite 6, strict TypeScript 5.7.
 
 ## Features
 
@@ -13,6 +15,11 @@ Stack: React 19, react-router 7, TanStack Query 5, Tailwind CSS 4, lucide-react,
   progress bars and "Resume at". Filters live in the query string (`?channel=<id>&q=<text>`).
   Ganymede's paginate endpoint has no filter parameters, so filtering is client-side; while a filter is active the
   remaining pages load automatically so the whole archive is searched.
+- **Quality** (player controls): **Native** (default for every video, labelled with Ganymede's resolution, e.g.
+  "Native (720p60)"), **360p** and **Audio only**. The lower qualities are jovial-server's on-demand HLS transcodes
+  at `/hls/<path>/<quality>/index.m3u8`, played with hls.js (loaded only when picked; Safari without MSE plays HLS
+  natively). They are greyed out unless `/sync/v1/capabilities` lists them. Switching keeps the position and
+  play/pause state; if a lower quality fails, the error offers "Switch back to native quality".
 - **Player** (`/watch/:vodId`, optional `?t=<seconds>`): custom controls, sprite-thumbnail scrub preview, speed
   selector, fullscreen of the whole player container (chat included), remembered volume.
   Chat modes: side panel (left or right), overlay, hidden; width, font size and overlay opacity are adjustable
@@ -50,8 +57,9 @@ The dev server proxies the same paths the production proxy serves:
 | `/data`   | same as `/api`            | `JOVIAL_GANYMEDE_URL` |
 | `/sync`   | `http://localhost:4810`, prefix stripped | `JOVIAL_SYNC_URL` |
 | `/media`  | `http://localhost:4810/v1/media/ganymede` | `JOVIAL_SYNC_URL` |
+| `/hls`    | `http://localhost:4810/v1/hls/ganymede` | `JOVIAL_SYNC_URL` |
 
-`JOVIAL_DEV_TOKEN` is added as `Authorization: Bearer ...` on `/sync` and `/media` requests by the dev proxy only; it is never
+`JOVIAL_DEV_TOKEN` is added as `Authorization: Bearer ...` on `/sync`, `/media` and `/hls` requests by the dev proxy only; it is never
 bundled into the app. If it is unset while the sync server is running, `/sync` answers 401: in dev that is logged
 as a warning and treated as "sync unavailable" instead of "session expired". If the sync server is down, the
 library and player still work, without progress.
@@ -81,6 +89,9 @@ authenticated the browser:
 - `/sync/...` is proxied to jovial-server with the `/sync` prefix stripped
   (`/sync/v1/progress` becomes `/v1/progress`), and the proxy injects `Authorization: Bearer <token>`.
   The browser sends no Authorization header. `sendBeacon` uses POST with a `text/plain` body, which the server accepts.
+- `/media/...` is proxied to jovial-server `/v1/media/ganymede/...` and `/hls/...` to `/v1/hls/ganymede/...`, both
+  with the token injected. Give `/hls/` a read timeout of a minute or more: the first segment after a seek waits
+  for ffmpeg.
 - Auth failures must answer `401` or redirect to an HTML login page; the app detects both.
 
 Sketch:
@@ -92,6 +103,15 @@ location /sync/ {
     proxy_pass http://jovial-server:4810/;            # trailing slash strips /sync
     proxy_set_header Authorization "Bearer <token>";
 }
+location /media/ {
+    proxy_pass http://jovial-server:4810/v1/media/ganymede/;
+    proxy_set_header Authorization "Bearer <token>";
+}
+location /hls/ {
+    proxy_pass http://jovial-server:4810/v1/hls/ganymede/;
+    proxy_set_header Authorization "Bearer <token>";
+    proxy_read_timeout 120s;
+}
 location / { root /srv/jovial-web; try_files $uri /index.html; }
 ```
 
@@ -101,6 +121,7 @@ Content-Security-Policy.
 
 ## Known gaps
 
-- No HLS playback (videos with only an HLS rendition will not play in non-Safari browsers).
+- Ganymede's own HLS rendition is not used (videos with only an HLS rendition will not play in non-Safari
+  browsers); hls.js is only used for jovial-server's lower qualities.
 - Emote catalog is cached per VOD but never refreshed; clear site data to force a re-download.
 - PWA is manifest-only (no service worker, SVG icon only).

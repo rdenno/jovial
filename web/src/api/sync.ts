@@ -40,12 +40,15 @@ export async function putProgress(key: string, body: ProgressWrite): Promise<Pro
 export interface Capabilities {
   delete: boolean
   media: boolean
+  /** Lower qualities (on-demand HLS transcodes) the server can make, e.g. ['360p', 'audio']. */
+  qualities: string[]
 }
 
 export async function fetchCapabilities(signal?: AbortSignal): Promise<Capabilities> {
   const res = await request('/sync/v1/capabilities', { signal })
   const body = (await res.json()) as Partial<Capabilities>
-  return { delete: body.delete === true, media: body.media === true }
+  const qualities = Array.isArray(body.qualities) ? body.qualities.filter((q): q is string => typeof q === 'string') : []
+  return { delete: body.delete === true, media: body.media === true, qualities }
 }
 
 /** Permanently deletes the VOD (video, chat, thumbnails) via jovial-server -> Ganymede. Resolves on 204. */

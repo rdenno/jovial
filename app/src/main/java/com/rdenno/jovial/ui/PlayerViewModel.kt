@@ -26,6 +26,8 @@ import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import kotlin.math.abs
@@ -64,6 +66,16 @@ enum class ChatDisplayMode {
 enum class ChatSide {
     LEFT,
     RIGHT
+}
+
+/**
+ * Playback quality. SOURCE is the file as Ganymede archived it (usually 720p); the others are
+ * transcoded on demand by jovial-server and need it set up with transcoding on.
+ */
+enum class VideoQuality(val serverName: String?, val label: String) {
+    SOURCE(null, "Native"),
+    P360("360p", "360p"),
+    AUDIO("audio", "Audio only")
 }
 
 data class PlayerLayoutConfig(
@@ -327,6 +339,37 @@ class PlayerViewModel : ViewModel() {
         viewModelScope.launch {
             if (pushOne(vodId)) flushDirty()
         }
+    }
+
+    /** The HLS playlist of [vod] at a lower [quality], or null if the sync server can't make it. */
+    fun transcodeUrl(vod: GanymedeVod, quality: VideoQuality): String? {
+        val name = quality.serverName ?: return null
+        val base = syncConfig.first
+        if (syncApi == null || base.isBlank() || _capabilities.value?.qualities?.contains(name) != true) return null
+        return vod.getTranscodeUrl(base, name)
+    }
+
+    /**
+     * HTTP client for the player: the shared media client, plus the sync token on requests to the
+     * sync server (its transcoded qualities). Ganymede requests are left untouched.
+     */
+    fun mediaHttpClient(): OkHttpClient {
+        val (base, token) = syncConfig
+        if (base.isBlank() || token.isBlank()) return GanymedeApi.mediaClient
+        val syncUrl = base.toHttpUrlOrNull() ?: return GanymedeApi.mediaClient
+        return GanymedeApi.mediaClient.newBuilder()
+            .addInterceptor { chain ->
+                val request = chain.request()
+                val url = request.url
+                if (url.scheme == syncUrl.scheme && url.host == syncUrl.host && url.port == syncUrl.port &&
+                    url.encodedPath.startsWith("/v1/")
+                ) {
+                    chain.proceed(request.newBuilder().header("Authorization", "Bearer $token").build())
+                } else {
+                    chain.proceed(request)
+                }
+            }
+            .build()
     }
 
     /** Asks the sync server what it supports (delete etc.). No-op while sync is off. */

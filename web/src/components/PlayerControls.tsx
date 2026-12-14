@@ -13,8 +13,10 @@ import {
   VolumeX,
   Gauge,
   SlidersHorizontal,
+  Settings2,
 } from 'lucide-react'
 import { clsx } from 'clsx'
+import type { Quality } from '../api/ganymede'
 import { formatDuration } from '../lib/format'
 import type { ChatSettings } from '../lib/storage'
 import { SeekBar, type SpriteInfo } from './SeekBar'
@@ -47,6 +49,7 @@ function readState(v: HTMLVideoElement): VideoState {
 
 const EVENTS = ['timeupdate', 'durationchange', 'loadedmetadata', 'play', 'pause', 'progress', 'volumechange', 'ratechange', 'seeked', 'seeking']
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3]
+const QUALITY_OPTIONS: readonly Quality[] = ['source', '360p', 'audio']
 
 interface Props {
   videoRef: RefObject<HTMLVideoElement | null>
@@ -59,7 +62,15 @@ interface Props {
   onToggleFullscreen: () => void
   visible: boolean
   onMenuOpen: (open: boolean) => void
+  quality: Quality
+  /** Label of the original file's quality, e.g. "720p60". */
+  sourceLabel: string
+  /** Lower qualities the server can make right now. */
+  availableQualities: readonly Quality[]
+  onQuality: (q: Quality) => void
 }
+
+type Menu = null | 'speed' | 'chat' | 'quality'
 
 const btn = 'grid size-9 shrink-0 place-items-center rounded-lg text-white/90 hover:bg-white/15 hover:text-white'
 
@@ -74,10 +85,14 @@ export function PlayerControls({
   onToggleFullscreen,
   visible,
   onMenuOpen,
+  quality,
+  sourceLabel,
+  availableQualities,
+  onQuality,
 }: Props) {
   const [s, setS] = useState<VideoState>({ paused: true, current: 0, duration: 0, buffered: 0, volume: 1, muted: false, rate: 1 })
-  const [menu, setMenuState] = useState<null | 'speed' | 'chat'>(null)
-  const setMenu = (m: null | 'speed' | 'chat') => {
+  const [menu, setMenuState] = useState<Menu>(null)
+  const setMenu = (m: Menu) => {
     setMenuState(m)
     onMenuOpen(m !== null)
   }
@@ -172,6 +187,47 @@ export function PlayerControls({
                   {r}x
                 </button>
               ))}
+            </Popover>
+          )}
+        </div>
+
+        <div className="relative">
+          <button
+            data-popover-toggle
+            className={clsx(btn, 'w-auto gap-1 px-2 text-xs font-medium')}
+            aria-label="Quality"
+            title="Quality"
+            onClick={() => setMenu(menu === 'quality' ? null : 'quality')}
+          >
+            <Settings2 className="size-4" />
+            {quality === 'source' ? sourceLabel.split(' ')[0] : quality === 'audio' ? 'Audio' : quality}
+          </button>
+          {menu === 'quality' && (
+            <Popover onClose={() => setMenu(null)} wide>
+              <div className="px-3 pb-1 pt-1.5 text-xs uppercase tracking-wider text-white/60">Quality</div>
+              {QUALITY_OPTIONS.map((q) => {
+                const enabled = q === 'source' || availableQualities.includes(q)
+                return (
+                  <button
+                    key={q}
+                    disabled={!enabled}
+                    onClick={() => {
+                      if (q !== quality) onQuality(q)
+                      setMenu(null)
+                    }}
+                    className={clsx(
+                      'block w-full rounded px-3 py-1.5 text-left text-sm',
+                      enabled ? 'hover:bg-white/10' : 'cursor-not-allowed text-white/35',
+                      q === quality && 'text-accent',
+                    )}
+                  >
+                    {q === 'source' ? sourceLabel : q === 'audio' ? 'Audio only' : q}
+                  </button>
+                )
+              })}
+              {availableQualities.length === 0 && (
+                <p className="px-3 pb-1.5 pt-1 text-xs text-white/50">Lower qualities need jovial-server with transcoding on.</p>
+              )}
             </Popover>
           )}
         </div>

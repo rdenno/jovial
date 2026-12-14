@@ -62,7 +62,34 @@ export function parseRange(header: string | undefined, size: number): Range {
   return { start, end };
 }
 
-class Lru<V> {
+export interface MediaFile {
+  /** Absolute path with symlinks resolved, inside the media root. */
+  file: string;
+  size: number;
+  mtimeMs: number;
+}
+
+/**
+ * Finds the regular file at `rawRest` (URL-encoded, relative) under `root`. Symlinks are resolved so
+ * a link inside the root cannot point outside it. "invalid": the path itself is not allowed;
+ * "missing": no regular file there (or it resolves outside the root).
+ */
+export async function statMediaFile(root: string, rawRest: string): Promise<MediaFile | "invalid" | "missing"> {
+  const full = resolveMediaPath(root, rawRest);
+  if (!full) return "invalid";
+  try {
+    const realRoot = await realpath(path.resolve(root));
+    const file = await realpath(full);
+    if (!file.startsWith(realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep)) return "missing";
+    const st = await stat(file);
+    if (!st.isFile()) return "missing";
+    return { file, size: st.size, mtimeMs: st.mtimeMs };
+  } catch {
+    return "missing";
+  }
+}
+
+export class Lru<V> {
   private m = new Map<string, V>();
   constructor(private max: number) {}
   get(k: string): V | undefined {
@@ -79,7 +106,7 @@ class Lru<V> {
   }
 }
 
-async function readHead(file: string, size: number): Promise<Buffer> {
+export async function readHead(file: string, size: number): Promise<Buffer> {
   const fh = await open(file, "r");
   try {
     const len = Math.min(size, HEAD_READ);
@@ -114,7 +141,6 @@ async function* body(file: string, patched: Buffer | null, start: number, end: n
 
 export function createMediaHandler(mediaRoot: string | undefined, prefix = "/v1/media/ganymede/") {
   const cache = new Lru<Buffer | null>(CACHE_MAX);
-  let realRoot: string | undefined;
   const notFound = (c: Context) => c.json({ error: "not_found" }, 404);
 
   const patchedHeader = async (file: string, size: number, mtimeMs: number): Promise<Buffer | null> => {
@@ -135,24 +161,10 @@ export function createMediaHandler(mediaRoot: string | undefined, prefix = "/v1/
     if (!mediaRoot) return notFound(c);
     const pathname = new URL(c.req.url).pathname;
     if (!pathname.startsWith(prefix)) return notFound(c);
-    const full = resolveMediaPath(mediaRoot, pathname.slice(prefix.length));
-    if (!full) return c.json({ error: "invalid_path" }, 400);
-
-    let size: number;
-    let mtimeMs: number;
-    let file = full;
-    try {
-      // Resolve symlinks so a link inside the root cannot point outside it.
-      realRoot ??= await realpath(path.resolve(mediaRoot));
-      file = await realpath(full);
-      if (!file.startsWith(realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep)) return notFound(c);
-      const st = await stat(file);
-      if (!st.isFile()) return notFound(c);
-      size = st.size;
-      mtimeMs = st.mtimeMs;
-    } catch {
-      return notFound(c);
-    }
+    const found = await statMediaFile(mediaRoot, pathname.slice(prefix.length));
+    if (found === "invalid") return c.json({ error: "invalid_path" }, 400);
+    if (found === "missing") return notFound(c);
+    const { file, size, mtimeMs } = found;
 
     const etag = `"${size.toString(16)}-${Math.floor(mtimeMs).toString(16)}"`;
     const lastModified = new Date(Math.floor(mtimeMs / 1000) * 1000).toUTCString();

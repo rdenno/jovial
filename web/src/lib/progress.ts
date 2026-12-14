@@ -47,6 +47,8 @@ export function useProgressSync({ vodId, videoRef, durationSec, ready, startAt }
   const build = useCallback((): ProgressWrite | null => {
     const v = elRef.current
     if (deletedVods.has(vodId) || !v || !resolved.current || !dirty.current) return null
+    // No source loaded (e.g. mid quality switch): currentTime is 0 and means nothing
+    if (v.readyState < 1) return null
     const pos = v.currentTime
     if (!Number.isFinite(pos)) return null
     const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : durRef.current
