@@ -82,6 +82,7 @@ export function deleteErrorMessage(e: unknown): string {
     if (code === 'ganymede_auth_failed') return "The server's Ganymede API key was rejected"
     if (e.status === 404) return 'The server could not find this video. It may already be deleted.'
     if (code === 'ganymede_error') return message ? `Ganymede failed to delete the video: ${message}` : 'Ganymede failed to delete the video'
+    if (code === 'delete_failed' && message) return message
     return `Delete failed (HTTP ${e.status})`
   }
   return "Couldn't reach the server"

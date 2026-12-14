@@ -100,6 +100,33 @@ counts the video as downloaded, but its "Sync Files on Disk" action would notice
 To prevent that, a delete also appends the video id to `<YOUTUBE_ROOT>/.jovial-deleted.txt`, and the Pinchflat hook
 below refuses to download any id listed there. Code: `src/youtube.ts`, routes in `src/app.ts`, tests in `test/youtube.test.ts`.
 
+### Deleting YouTube videos: permissions
+
+Deleting removes files the downloader wrote, so jovial-server must be allowed to change them: it needs write access
+to `YOUTUBE_ROOT` (for `.jovial-deleted.txt`) and to every folder holding a video. The image runs as the `node` user
+(uid/gid 1000). **Pinchflat runs as root by default** (its image has no `USER`, umask `022`), so its downloads are
+owned by `root:root` and a delete fails with `EACCES`. With `YOUTUBE_DELETE=1` the server logs a warning at start
+when the root is not writable, and a failed delete answers `500` with the reason (the clients show it); nothing is
+changed in that case.
+
+The fix Pinchflat itself recommends is to not run it as root. In Pinchflat's compose file:
+
+```yaml
+services:
+  pinchflat:
+    user: "1000:1000"   # same uid/gid as jovial-server
+```
+
+then hand the existing files to that user once, on the host (paths are your Pinchflat volumes):
+
+```sh
+sudo chown -R 1000:1000 /path/to/pinchflat/downloads /path/to/pinchflat/config
+```
+
+Check with `ls -ln /path/to/pinchflat/downloads`: owner and group should read `1000 1000`. Alternatives: give
+jovial-server the downloads' group (`group_add: ["<gid>"]` in its compose service) and make the folder group-writable
+(`chmod -R g+w`, Pinchflat `UMASK=002` for new files), or run jovial-server as root (`user: root`; not recommended).
+
 ### Only some videos of a channel (description filter)
 
 Pinchflat can filter a source by title, duration and date, but not by description. For that, use its lifecycle

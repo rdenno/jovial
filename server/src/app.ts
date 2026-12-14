@@ -9,7 +9,7 @@ import { Readable } from "node:stream";
 import { createMediaHandler, statMediaFile } from "./media.js";
 import { isQuality, type Transcoder } from "./transcode.js";
 import { deleteGanymedeVod, type GanymedeConfig } from "./ganymede.js";
-import { YT_ID_RE, type YoutubeIndex } from "./youtube.js";
+import { YT_ID_RE, YoutubeDeleteError, type YoutubeIndex } from "./youtube.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -246,8 +246,12 @@ export function createApp(
         return c.json({ error: "not_found" }, 404);
       }
     } catch (e) {
+      if (e instanceof YoutubeDeleteError) {
+        log(`delete youtube ${id}: failed (${e.code} on ${e.relPath || "YOUTUBE_ROOT"}): ${e.message}`);
+        return c.json({ error: "delete_failed", code: e.code, path: e.relPath, message: e.message }, 500);
+      }
       log(`delete youtube ${id}: failed (${(e as NodeJS.ErrnoException).code ?? (e as Error).message})`);
-      return c.json({ error: "delete_failed" }, 500);
+      return c.json({ error: "delete_failed", message: "The video's files could not be deleted." }, 500);
     }
     store.delete(`youtube:${id}`);
     log(`delete youtube ${id}: deleted`);

@@ -174,6 +174,6 @@ Every path is re-checked to resolve inside `YOUTUBE_ROOT`. The id is also append
 | Deleted | `204` |
 | `YOUTUBE_ROOT` unset or `YOUTUBE_DELETE` not `1` | `501 {"error":"delete_not_configured"}` |
 | Unknown id | `404 {"error":"not_found"}` |
-| A file could not be removed (read-only mount, permissions) | `500 {"error":"delete_failed"}`; the row and progress are kept |
+| A file could not be removed (read-only mount, permissions) | `500 {"error":"delete_failed","code":"EACCES","path":"<relative path>","message":"<readable reason>"}`; nothing is changed (write access is checked before any file is touched), the row and progress are kept |
 
 This is permanent, and Pinchflat's own records are not changed.

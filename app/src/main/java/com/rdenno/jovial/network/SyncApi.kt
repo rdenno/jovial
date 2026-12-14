@@ -235,6 +235,8 @@ class SyncApi(baseUrl: String, private val token: String) {
             deleteClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 val errorCode = runCatching { JSONObject(body).optString("error", "") }.getOrDefault("")
+                // Newer servers explain failures (e.g. no permission to delete in the YouTube folder)
+                val serverMessage = runCatching { JSONObject(body).optString("message", "") }.getOrDefault("")
                 when {
                     resp.code == 204 || resp.isSuccessful -> DeleteResult.Success
                     resp.code == 501 || errorCode == "delete_not_configured" -> DeleteResult.NotConfigured
@@ -244,7 +246,8 @@ class SyncApi(baseUrl: String, private val token: String) {
                     else -> {
                         Log.w(TAG, "Sync delete: HTTP ${resp.code} $errorCode")
                         DeleteResult.Error(
-                            if (errorCode.isNotBlank()) "Server error: $errorCode (HTTP ${resp.code})"
+                            if (serverMessage.isNotBlank()) serverMessage
+                            else if (errorCode.isNotBlank()) "Server error: $errorCode (HTTP ${resp.code})"
                             else "Server error (HTTP ${resp.code})"
                         )
                     }
