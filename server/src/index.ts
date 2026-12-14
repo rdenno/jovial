@@ -1,7 +1,7 @@
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.js";
 import { openStore } from "./db.js";
-import { createYoutubeIndex } from "./youtube.js";
+import { createYoutubeIndex, youtubeRootWritable } from "./youtube.js";
 import { Transcoder, ffmpegAvailable } from "./transcode.js";
 
 const token = process.env.JOVIAL_TOKEN ?? "";
@@ -35,6 +35,12 @@ if ((mediaRoot || youtubeRoot) && !transcodeOff) {
   }
 }
 const youtube = youtubeRoot ? createYoutubeIndex(store.db, youtubeRoot) : undefined;
+if (youtubeRoot && youtubeDelete) {
+  // Deleting needs write access to the downloader's folder; say so now rather than at the first delete
+  void youtubeRootWritable(youtubeRoot).then((problem) => {
+    if (problem) console.warn(`YOUTUBE_DELETE is on, but deletes will fail: ${problem}`);
+  });
+}
 const app = createApp(store, token, console.log, {
   mediaRoot,
   transcoder,

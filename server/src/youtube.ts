@@ -2,7 +2,8 @@
 // Every `<base>.info.json` with a media file of the same base name next to it is one video. The folder
 // layout does not matter. Only the fields clients need are stored, in the SQLite table youtube_videos.
 import type { DatabaseSync } from "node:sqlite";
-import { readdir, readFile, stat, unlink, rmdir, appendFile } from "node:fs/promises";
+import { readdir, readFile, stat, unlink, rmdir, appendFile, access } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
 import path from "node:path";
 import { statMediaFile } from "./media.js";
 
@@ -12,6 +13,66 @@ const MEDIA_EXTS = [".mp4", ".m4v", ".mkv", ".webm", ".mov", ".m4a", ".mp3", ".o
 export const DELETED_LIST = ".jovial-deleted.txt";
 const THUMB_EXTS = [".jpg", ".jpeg", ".webp", ".png"];
 const INFO_SUFFIX = ".info.json";
+
+/** A delete that could not remove a file: `code` is the errno code (EACCES, EPERM, EROFS...). */
+export class YoutubeDeleteError extends Error {
+  constructor(
+    readonly code: string,
+    /** Path relative to the root that could not be changed ("" = the root itself). */
+    readonly relPath: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "YoutubeDeleteError";
+  }
+}
+
+const errnoOf = (e: unknown) => (e as NodeJS.ErrnoException)?.code ?? "UNKNOWN";
+
+/** Readable reason for a failed file change in the YouTube folder. */
+export function describeFsError(code: string, relPath: string): string {
+  const where = relPath ? `"${relPath}"` : "the YouTube folder";
+  const uid = typeof process.getuid === "function" ? ` (uid ${process.getuid()}, gid ${process.getgid?.()})` : "";
+  if (code === "EACCES" || code === "EPERM") {
+    return `jovial-server${uid} is not allowed to change ${where}: the downloader's files belong to another user. Give jovial-server write access to YOUTUBE_ROOT (see the server README).`;
+  }
+  if (code === "EROFS") return `YOUTUBE_ROOT is mounted read-only; remove ":ro" from its volume to allow deleting.`;
+  if (code === "EBUSY") return `${where} is in use; try again later.`;
+  return `Could not change ${where} (${code}).`;
+}
+
+/**
+ * Checks that this process may create/append the deleted-ids list and remove entries in `dirs`
+ * (deleting a file needs write + search permission on its directory). Throws YoutubeDeleteError.
+ */
+async function checkWritable(absRoot: string, dirs: string[]) {
+  const W = fsConstants.W_OK | fsConstants.X_OK;
+  const list = path.join(absRoot, DELETED_LIST);
+  const checks: [string, number][] = [[absRoot, W], ...dirs.map((d): [string, number] => [d, W])];
+  for (const [p, mode] of checks) {
+    try {
+      await access(p, mode);
+    } catch (e) {
+      const rel = path.relative(absRoot, p).split(path.sep).join("/");
+      throw new YoutubeDeleteError(errnoOf(e), rel, describeFsError(errnoOf(e), rel));
+    }
+  }
+  try {
+    await access(list, fsConstants.W_OK);
+  } catch (e) {
+    if (errnoOf(e) !== "ENOENT") throw new YoutubeDeleteError(errnoOf(e), DELETED_LIST, describeFsError(errnoOf(e), DELETED_LIST));
+  }
+}
+
+/** Whether this process can write in `root` (for a startup warning). null = fine, else the reason. */
+export async function youtubeRootWritable(root: string): Promise<string | null> {
+  try {
+    await access(path.resolve(root), fsConstants.W_OK | fsConstants.X_OK);
+    return null;
+  } catch (e) {
+    return describeFsError(errnoOf(e), "");
+  }
+}
 
 export interface YoutubeVideo {
   id: string;
@@ -357,7 +418,8 @@ export function createYoutubeIndex(db: DatabaseSync, root: string, log: (line: s
     /**
      * Deletes the media file, its info.json and its thumbnail (same directory, same base name) and the
      * directory if it is now empty. Every path is re-checked to be inside the root. Returns false if unknown.
-     * Throws if a file could not be removed (the row is then kept).
+     * Throws if a file could not be removed (the row is then kept): a YoutubeDeleteError when the
+     * filesystem refused, checked before anything is changed so a refused delete leaves no trace.
      */
     async remove(id: string): Promise<boolean> {
       const r = getStmt.get(id) as Row | undefined;
@@ -366,14 +428,22 @@ export function createYoutubeIndex(db: DatabaseSync, root: string, log: (line: s
       const base = path.posix.basename(r.media_path, path.posix.extname(r.media_path));
       const targets = [r.media_path, `${dirRel === "." ? "" : dirRel + "/"}${base}${INFO_SUFFIX}`];
       if (r.thumb_path) targets.push(r.thumb_path);
-      // Remember the id, so a downloader hook can refuse to fetch it again (deploy/pinchflat/lifecycle)
-      await appendFile(path.join(absRoot, DELETED_LIST), `${id}\n`);
+      const files: string[] = [];
       for (const t of targets) {
         const f = await statMediaFile(absRoot, encodePath(t));
         if (f === "invalid") throw new Error("path outside root");
-        if (f === "missing") continue;
-        await unlink(f.file);
+        if (f !== "missing") files.push(f.file);
       }
+      await checkWritable(absRoot, [...new Set(files.map((f) => path.dirname(f)))]);
+      const fsFail = (e: unknown, file: string): never => {
+        if (e instanceof YoutubeDeleteError) throw e;
+        const rel = path.relative(absRoot, file).split(path.sep).join("/");
+        throw new YoutubeDeleteError(errnoOf(e), rel, describeFsError(errnoOf(e), rel));
+      };
+      // Remember the id, so a downloader hook can refuse to fetch it again (deploy/pinchflat/lifecycle)
+      const list = path.join(absRoot, DELETED_LIST);
+      await appendFile(list, `${id}\n`).catch((e) => fsFail(e, list));
+      for (const file of files) await unlink(file).catch((e) => fsFail(e, file));
       if (dirRel !== ".") {
         const abs = path.resolve(absRoot, ...dirRel.split("/"));
         if (abs !== absRoot && abs.startsWith(absRoot + path.sep)) {
