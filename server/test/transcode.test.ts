@@ -28,7 +28,8 @@ const mk = (withTranscoder = true) => {
 };
 after(() => {
   for (const t of transcoders) t.close();
-  rmSync(root, { recursive: true, force: true });
+  // On Windows a just-killed ffmpeg can still hold its files for a moment; a leftover temp dir is harmless
+  try { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
 });
 
 const probe = (file: string) =>
