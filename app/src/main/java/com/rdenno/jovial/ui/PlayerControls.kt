@@ -93,6 +93,8 @@ fun PlayerControlsOverlay(
     isFullscreen: Boolean = false,
     onToggleFullscreen: (() -> Unit)? = null,
     errorDetail: String? = null,
+    // An automatic retry is about to run: don't flash the error in the meantime
+    hideError: Boolean = false,
     topBar: @Composable RowScope.() -> Unit = {}
 ) {
     var playWhenReady by remember(player) { mutableStateOf(player.playWhenReady) }
@@ -359,7 +361,7 @@ fun PlayerControlsOverlay(
         }
 
         // Playback failed (after automatic retries): say so instead of silently doing nothing
-        playerError?.let { error ->
+        playerError?.takeUnless { hideError }?.let { error ->
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
