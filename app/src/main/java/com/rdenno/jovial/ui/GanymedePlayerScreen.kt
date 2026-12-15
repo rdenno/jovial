@@ -424,8 +424,14 @@ fun GanymedePlayerScreen(
     DisposableEffect(activity) {
         val lifecycle = activity?.lifecycle
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                viewModel.syncPlaybackPosition(vod.id, exoPlayer.currentPosition, knownDurationMs(), force = true)
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    playbackRecovery.onAppBackground()
+                    viewModel.syncPlaybackPosition(vod.id, exoPlayer.currentPosition, knownDurationMs(), force = true)
+                }
+                // Recover from an error that happened while away instead of showing it
+                Lifecycle.Event.ON_START -> playbackRecovery.onAppForeground()
+                else -> Unit
             }
         }
         lifecycle?.addObserver(observer)
@@ -742,6 +748,7 @@ fun GanymedePlayerScreen(
                     modifier = Modifier.fillMaxSize(),
                     isFullscreen = !isPortrait,
                     errorDetail = sourceErrorDetail,
+                    hideError = playbackRecovery.retryPending,
                     onToggleFullscreen = fullscreenController?.let { controller ->
                         { if (isPortrait) controller.enterFullscreen() else controller.exitFullscreen() }
                     },
