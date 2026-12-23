@@ -4,13 +4,15 @@
 // One ffmpeg pass gives mono 16 kHz audio and a tiny grey picture of every keyframe (decoding only
 // keyframes is what makes this fast). Speech is detected with Silero VAD.
 import { spawn } from "node:child_process";
-import { closeSync, createReadStream, openSync, readFileSync, readSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { constants, setPriority } from "node:os";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import type { Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import * as ort from "onnxruntime-web";
+import { patientRead } from "./patientRead.js";
 import { BIN_FRAMES, FEATURES_VERSION, FRAME, RATE, type Features } from "./skips.js";
 
 const W = 160;
@@ -63,6 +65,7 @@ async function main(file: string, ffmpeg: string) {
   // it hops between the tracks, reading everything several times). Feeding it big sequential reads
   // is several times faster.
   const piped = streamable(file);
+  const input = piped ? await open(file, "r") : null;
   const child = spawn(
     ffmpeg,
     [
@@ -78,8 +81,9 @@ async function main(file: string, ffmpeg: string) {
   process.on("SIGTERM", () => process.exit(143));
 
   let readError: Error | undefined;
-  if (piped) {
-    pipeline(createReadStream(file, { highWaterMark: 4 << 20 }), child.stdin as Writable).catch((e: NodeJS.ErrnoException) => {
+  if (input) {
+    const chunks = patientRead(async (b, length, position) => (await input.read(b, 0, length, position)).bytesRead);
+    pipeline(chunks, child.stdin as Writable).catch((e: NodeJS.ErrnoException) => {
       // EPIPE and the like only mean that ffmpeg stopped first; its exit code tells why
       if (e.syscall === "read") readError = e;
     });
