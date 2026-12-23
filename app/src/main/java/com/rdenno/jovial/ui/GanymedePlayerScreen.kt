@@ -98,6 +98,7 @@ import com.rdenno.jovial.network.ChatComment
 import com.rdenno.jovial.network.GanymedeApi
 import com.rdenno.jovial.network.GanymedeEmote
 import com.rdenno.jovial.network.GanymedeVod
+import com.rdenno.jovial.network.SkipSegment
 import com.rdenno.jovial.network.YoutubeVideo
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -516,6 +517,21 @@ fun GanymedePlayerScreen(
         if (youtube == null) viewModel.onPlaybackPositionUpdate(vod.id, startPos / 1000.0)
     }
 
+    // Silent / idle sections to offer skipping. The server may still be analyzing a new video:
+    // look again every minute while it is open
+    var skipSegments by remember(vod.id) { mutableStateOf<List<SkipSegment>>(emptyList()) }
+    LaunchedEffect(vod.id, capabilities?.skips) {
+        if (capabilities?.skips != true) return@LaunchedEffect
+        while (true) {
+            val result = viewModel.fetchSkips(vod.id)
+            if (result != null) {
+                skipSegments = result.segments
+                if (!result.pending) break
+            }
+            delay(60_000L)
+        }
+    }
+
     // Poll ExoPlayer position every 500ms to sync chat & periodically persist playback place
     LaunchedEffect(vod.id, config.displayMode) {
         var lastSavedSec = -1L
@@ -749,6 +765,7 @@ fun GanymedePlayerScreen(
                     isFullscreen = !isPortrait,
                     errorDetail = sourceErrorDetail,
                     hideError = playbackRecovery.retryPending,
+                    skipSegments = skipSegments,
                     onToggleFullscreen = fullscreenController?.let { controller ->
                         { if (isPortrait) controller.enterFullscreen() else controller.exitFullscreen() }
                     },

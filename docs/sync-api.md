@@ -57,12 +57,13 @@ Validation errors: `400 {"error":"<message>"}`.
 ## Capabilities
 `GET /v1/capabilities` returns what this server can do, so clients can hide features:
 ```json
-{"delete": true, "media": true, "transcode": true, "qualities": ["360p", "audio"], "youtube": true, "youtubeDelete": false}
+{"delete": true, "media": true, "transcode": true, "qualities": ["360p", "audio"], "youtube": true, "youtubeDelete": false, "skips": true}
 ```
 - `delete`: true when both `GANYMEDE_URL` and `GANYMEDE_API_KEY` are set.
 - `media`: true when `MEDIA_ROOT` is set.
 - `youtube`: true when `YOUTUBE_ROOT` is set (the YouTube library, see "YouTube source"). `youtubeDelete`: true when
   `YOUTUBE_DELETE=1` as well. Older servers omit both: treat that as false.
+- `skips`: true when the server finds skippable sections (see "Skippable sections"). Older servers omit it.
 - `transcode`: true when `MEDIA_ROOT` or `YOUTUBE_ROOT` is set, ffmpeg was found at startup and `TRANSCODE` is not `off`.
 - `qualities`: the lower qualities `/v1/hls` can make (empty when `transcode` is false). Older servers omit
   `transcode` and `qualities`: treat that as none.
@@ -131,6 +132,34 @@ for every `/v1` route; the segment URIs in the playlist are relative, so a proxy
 - Errors: unknown quality or file `404`; bad path `400 {"error":"invalid_path"}`; `n` past the end `404`;
   duration unknown `422 {"error":"duration_unknown"}`; ffmpeg failure or timeout
   `503 {"error":"transcode_failed","message":"..."}`; transcoding off `404`.
+
+## Skippable sections
+`GET /v1/skips/{key}` (same keys as progress) lists the dead parts of a video, so a player can offer to skip them:
+```json
+{"key": "ganymede:5e640a5e-...", "status": "ready",
+ "segments": [{"start": 435.6, "end": 455.2, "kind": "silence"}, {"start": 7200.5, "end": 7391, "kind": "idle"}]}
+```
+Times are seconds of the original video, in order and never overlapping; `end` is where to seek to. `status`:
+`ready`; `pending` (not analyzed yet, ask again in a minute: asking moves the video to the front of the queue);
+`failed` (given up after 3 tries). Unknown video or detection off: `404`.
+
+A section is one of:
+- `silence`: no sound above `SKIP_SILENCE_DB` for `SKIP_SILENCE_SEC` or longer, whatever the picture does.
+- `idle`: nobody talks **and** the picture stands still for `SKIP_IDLE_SEC` or longer; music may play ("starting soon",
+  "be right back"). Talking over a still picture, or music with a moving picture, is never a section.
+
+| Variable | Default | |
+|---|---|---|
+| `SKIP_DETECTION` | on | `off` disables it |
+| `SKIP_SILENCE_DB` | `-50` | dBFS; higher finds more |
+| `SKIP_SILENCE_SEC` | `20` | |
+| `SKIP_STILL_PCT` | `2` | percent of the picture that may change between keyframes; higher finds more |
+| `SKIP_IDLE_SEC` | `35` | |
+
+Every 5 minutes the server looks for new videos (Ganymede's list and the YouTube folder) and measures them one at a
+time in a low-priority child process: one ffmpeg pass over the audio and the keyframes, with speech found by
+[Silero VAD](https://github.com/snakers4/silero-vad). Only the measurements are stored (table `skip_features`, a few
+KB per video); sections are worked out per request, so changed thresholds apply after a restart without analyzing again.
 
 ## YouTube source
 A folder of videos that [Pinchflat](https://github.com/kieraneglin/pinchflat) (yt-dlp) downloads, named by

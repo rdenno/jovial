@@ -33,8 +33,21 @@ data class SyncCapabilities(
     /** The server has a YouTube library (YOUTUBE_ROOT is set). */
     val youtube: Boolean = false,
     /** Deleting YouTube videos is switched on (YOUTUBE_DELETE=1). */
-    val youtubeDelete: Boolean = false
+    val youtubeDelete: Boolean = false,
+    /** The server finds silent / idle sections to skip. */
+    val skips: Boolean = false
 )
+
+/** A silent or idle section of a video that the player offers to skip. */
+data class SkipSegment(
+    val startMs: Long,
+    val endMs: Long,
+    /** True: no sound at all. False: nobody talks and the picture stands still (music may play). */
+    val silent: Boolean
+)
+
+/** Skippable sections of one video; [pending] while the server hasn't analyzed it yet. */
+data class SkipSegments(val pending: Boolean, val segments: List<SkipSegment>)
 
 /** A YouTube channel in the sync server's library, from GET /v1/sources/youtube/channels. */
 data class YoutubeChannel(
@@ -214,8 +227,31 @@ class SyncApi(baseUrl: String, private val token: String) {
                     (0 until qualities.length()).mapNotNull { qualities.optString(it).ifBlank { null } }
                 },
                 youtube = obj.optBoolean("youtube", false),
-                youtubeDelete = obj.optBoolean("youtubeDelete", false)
+                youtubeDelete = obj.optBoolean("youtubeDelete", false),
+                skips = obj.optBoolean("skips", false)
             )
+        }
+    }
+
+    /** The sections of the video [key] worth skipping, or null if they couldn't be fetched. */
+    suspend fun fetchSkips(key: String): SkipSegments? = guarded<SkipSegments>("skips") {
+        client.newCall(request("/v1/skips/" + Uri.encode(key)).get().build()).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                if (resp.code != 404) Log.w(TAG, "Sync skips: HTTP ${resp.code}")
+                return@use null
+            }
+            val body = resp.body?.string() ?: return@use null
+            val obj = JSONObject(body)
+            val array = obj.optJSONArray("segments")
+            val segments = mutableListOf<SkipSegment>()
+            for (i in 0 until (array?.length() ?: 0)) {
+                val segment = array?.optJSONObject(i) ?: continue
+                val start = (segment.optDouble("start", -1.0) * 1000).toLong()
+                val end = (segment.optDouble("end", -1.0) * 1000).toLong()
+                if (start < 0L || end <= start) continue
+                segments.add(SkipSegment(start, end, silent = segment.optString("kind") == "silence"))
+            }
+            SkipSegments(pending = obj.optString("status") == "pending", segments = segments)
         }
     }
 

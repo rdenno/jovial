@@ -8,6 +8,7 @@ import com.rdenno.jovial.network.DeleteResult
 import com.rdenno.jovial.network.GanymedeApi
 import com.rdenno.jovial.network.GanymedeEmote
 import com.rdenno.jovial.network.GanymedeVod
+import com.rdenno.jovial.network.SkipSegments
 import com.rdenno.jovial.network.SyncApi
 import com.rdenno.jovial.network.SyncCapabilities
 import com.rdenno.jovial.network.SyncItem
@@ -413,6 +414,12 @@ class PlayerViewModel : ViewModel() {
                 }
             }
             .build()
+    }
+
+    /** Silent / idle sections of the video [id], or null while the sync server can't say. */
+    suspend fun fetchSkips(id: String): SkipSegments? {
+        if (_capabilities.value?.skips != true) return null
+        return syncApi?.fetchSkips(syncKeyFor(id))
     }
 
     /** Asks the sync server what it supports (delete etc.). No-op while sync is off. */

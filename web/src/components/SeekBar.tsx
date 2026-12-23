@@ -40,9 +40,11 @@ interface Props {
   onSeek: (t: number) => void
   /** Optional chapter starts (seconds, ascending): ticks on the bar and a title in the hover tooltip. */
   chapters?: { start: number; title: string }[]
+  /** Silent / idle sections, dimmed on the bar. */
+  skips?: { start: number; end: number }[]
 }
 
-export function SeekBar({ current, duration, buffered, sprites, onSeek, chapters }: Props) {
+export function SeekBar({ current, duration, buffered, sprites, onSeek, chapters, skips }: Props) {
   const bar = useRef<HTMLDivElement>(null)
   const [hover, setHover] = useState<{ t: number; x: number } | null>(null)
   const [drag, setDrag] = useState<number | null>(null)
@@ -95,6 +97,14 @@ export function SeekBar({ current, duration, buffered, sprites, onSeek, chapters
       <div className="relative h-1 w-full rounded-full bg-white/25 transition-all group-hover:h-1.5">
         <div className="absolute inset-y-0 left-0 rounded-full bg-white/35" style={{ width: `${bufPct}%` }} />
         <div className="absolute inset-y-0 left-0 rounded-full bg-accent-strong" style={{ width: `${pct}%` }} />
+        {duration > 0 &&
+          skips?.map((s) => (
+            <div
+              key={s.start}
+              className="absolute inset-y-0 bg-black/55"
+              style={{ left: `${(s.start / duration) * 100}%`, width: `${((Math.min(s.end, duration) - s.start) / duration) * 100}%` }}
+            />
+          ))}
         {duration > 0 &&
           chapters?.map((c, i) =>
             c.start > 0 && c.start < duration ? (

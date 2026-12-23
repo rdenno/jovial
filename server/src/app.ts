@@ -9,6 +9,7 @@ import { Readable } from "node:stream";
 import { createMediaHandler, statMediaFile } from "./media.js";
 import { isQuality, type Transcoder } from "./transcode.js";
 import { deleteGanymedeVod, type GanymedeConfig } from "./ganymede.js";
+import type { SkipService } from "./skips.js";
 import { YT_ID_RE, YoutubeDeleteError, type YoutubeIndex } from "./youtube.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -34,6 +35,8 @@ export function createApp(
     transcoder?: Transcoder;
     /** YouTube library: the scanner/index (it knows YOUTUBE_ROOT) and whether DELETE is enabled (YOUTUBE_DELETE=1). */
     youtube?: { index: YoutubeIndex; allowDelete?: boolean };
+    /** Finds silent / idle sections in the background. */
+    skips?: SkipService;
   } = {},
 ) {
   const app = new Hono();
@@ -201,8 +204,18 @@ export function createApp(
       qualities: transcoder ? ["360p", "audio"] : [],
       youtube: !!yt,
       youtubeDelete: !!yt && !!opts.youtube?.allowDelete,
+      skips: !!opts.skips,
     }),
   );
+
+  // Silent / idle sections the players offer to skip
+  app.get("/v1/skips/:key", async (c) => {
+    if (!opts.skips) return c.json({ error: "not_found" }, 404);
+    const key = keyOf(c.req.param("key"));
+    if (!key) return c.json({ error: "invalid key" }, 400);
+    const res = await opts.skips.get(key);
+    return res ? c.json({ key, ...res }, 200, { "Cache-Control": "no-cache" }) : c.json({ error: "not_found" }, 404);
+  });
 
   // YouTube library (files from Pinchflat / yt-dlp, indexed by youtube.ts)
   const yt = opts.youtube?.index;
@@ -254,6 +267,7 @@ export function createApp(
       return c.json({ error: "delete_failed", message: "The video's files could not be deleted." }, 500);
     }
     store.delete(`youtube:${id}`);
+    opts.skips?.delete(`youtube:${id}`);
     log(`delete youtube ${id}: deleted`);
     return c.body(null, 204);
   });
@@ -265,6 +279,7 @@ export function createApp(
     const res = await deleteGanymedeVod(ganymede, id);
     if (res.ok) {
       store.delete(`ganymede:${id}`);
+      opts.skips?.delete(`ganymede:${id}`);
       log(`delete vod ${id}: deleted`);
       return c.body(null, 204);
     }

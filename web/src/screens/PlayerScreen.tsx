@@ -4,9 +4,12 @@ import { ArrowLeft, Headphones, Loader2, TriangleAlert, X } from 'lucide-react'
 import { clsx } from 'clsx'
 import { hlsVideoUrl, proxiedVideoUrl, thumbnailUrl, videoUrl, type Quality } from '../api/ganymede'
 import { useCapabilities, useVod } from '../api/hooks'
+import { useSkips } from '../api/skips'
+import { vodKey } from '../api/sync'
 import { ChatPanel } from '../components/ChatPanel'
 import { PlayerControls } from '../components/PlayerControls'
 import type { SpriteInfo } from '../components/SeekBar'
+import { SkipPrompt } from '../components/SkipPrompt'
 import { SyncIndicator } from '../components/SyncIndicator'
 import { VodMenu } from '../components/VodMenu'
 import { useChat } from '../lib/chat'
@@ -61,6 +64,7 @@ export default function PlayerScreen() {
   useEffect(() => setUseFallback(false), [vodId])
   const src = useFallback || !primarySrc ? originalSrc : primarySrc
   const ready = !!vod && !!src
+  const skips = useSkips(vodId && vodKey(vodId))
 
   // Quality: the original file ("native", the default for every video) or a lower-quality HLS
   // transcode from jovial-server. Switching keeps the position and play/pause state.
@@ -391,11 +395,14 @@ export default function PlayerScreen() {
             </div>
           )}
 
+          <SkipPrompt videoRef={videoRef} ready={ready} segments={skips} controlsVisible={controlsVisible} />
+
           <PlayerControls
             videoRef={videoRef}
             ready={ready}
             fallbackDuration={vod.duration}
             sprites={sprites}
+            skips={skips}
             chat={chat}
             onChat={patchChat}
             isFullscreen={isFullscreen}
