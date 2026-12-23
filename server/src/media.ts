@@ -8,6 +8,8 @@ import { patchMp4Header } from "./mp4.js";
 const HEAD_READ = 4 * 1024 * 1024;
 const CACHE_MAX = 64;
 const CHUNK = 256 * 1024;
+/** Part of the ETag: raise it when patchMp4Header() changes, so browsers drop headers they have cached. */
+const PATCH_VERSION = 2;
 
 const TYPES: Record<string, string> = {
   ".mp4": "video/mp4",
@@ -172,7 +174,7 @@ export function createMediaHandler(mediaRoot: string | undefined, prefix = "/v1/
     if (found === "missing") return notFound(c);
     const { file, size, mtimeMs } = found;
 
-    const etag = `"${size.toString(16)}-${Math.floor(mtimeMs).toString(16)}"`;
+    const etag = `"${size.toString(16)}-${Math.floor(mtimeMs).toString(16)}-${PATCH_VERSION}"`;
     const lastModified = new Date(Math.floor(mtimeMs / 1000) * 1000).toUTCString();
     const headers: Record<string, string> = {
       "Content-Type": TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream",

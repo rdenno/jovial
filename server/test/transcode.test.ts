@@ -1,11 +1,13 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, copyFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, copyFileSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createApp } from "../src/app.js";
 import { openStore } from "../src/db.js";
+import { patchMp4Header } from "../src/mp4.js";
+import { withBrokenIndex } from "./fixtures/brokenIndex.js";
 import { Transcoder, buildPlaylist, ffmpegAvailable, ffmpegArgs, segmentCount } from "../src/transcode.js";
 
 const TOKEN = "test-token";
@@ -17,6 +19,7 @@ const root = mkdtempSync(path.join(tmpdir(), "jovial-hls-"));
 const mediaRoot = path.join(root, "media");
 mkdirSync(path.join(mediaRoot, "chan", "vod1"), { recursive: true });
 copyFileSync(FIXTURE, path.join(mediaRoot, "chan", "vod1", "v.mp4"));
+writeFileSync(path.join(mediaRoot, "chan", "vod1", "broken index, [1].mp4"), withBrokenIndex(readFileSync(FIXTURE), 1));
 writeFileSync(path.join(root, "secret.mp4"), "x");
 
 const transcoders: Transcoder[] = [];
@@ -102,3 +105,20 @@ for (const quality of ["360p", "audio"] as const) {
     }
   });
 }
+
+// ffmpeg reads all of the small fixture up front and never needs its index, so the broken output of a long
+// video can't be shown here: check that ffmpeg gets the repaired header, and that this input works
+test("hls: a file with a wrong seek index is read through its repaired header", { skip: !HAVE_FFMPEG && "ffmpeg not installed" }, async () => {
+  const work = path.join(root, "work" + transcoders.length);
+  const req = mk();
+  const r = await req(`/v1/hls/ganymede/chan/vod1/${encodeURIComponent("broken index, [1].mp4")}/360p/1.ts`);
+  assert.equal(r.status, 200, await r.clone().text());
+  const [job] = readdirSync(work);
+  assert.ok(readFileSync(path.join(work, job, "head.mp4")).equals(patchMp4Header(withBrokenIndex(readFileSync(FIXTURE), 1))!.bytes));
+  const file = path.join(root, "broken-1.ts");
+  writeFileSync(file, Buffer.from(await r.arrayBuffer()));
+  const frames = execFileSync("ffprobe", ["-v", "error", "-select_streams", "v", "-count_packets", "-show_entries", "stream=nb_read_packets,start_time", "-of", "json", file]);
+  const video = JSON.parse(frames.toString()).streams[0];
+  assert.ok(Math.abs(Number(video.start_time) - 6) < 0.1, `starts at ${video.start_time}`);
+  assert.ok(Number(video.nb_read_packets) >= 175, `${video.nb_read_packets} frames of 180`);
+});

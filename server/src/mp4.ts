@@ -5,14 +5,22 @@
 // in the top-level sidx boxes. patchMp4Header() writes it into mvhd, every tkhd and a new mehd.
 // The mehd box (20 bytes) is carved out of the udta box that follows mvex, so the moov keeps
 // its size and every byte after it (and every offset in the file) stays valid.
+//
+// It also repairs the sidx boxes themselves. ffmpeg writes one per track and leaves out fragments that
+// hold nothing of that track (in Ganymede's recordings: fragments without audio), although sidx has no way
+// to express a gap: every later entry then points too early in the file. Players that seek by the video
+// index don't notice, but ffmpeg uses them all and decodes next to nothing after a seek past the gap. The
+// other track's index still lists those fragments, so their bytes are added to the entry before.
 
 export interface PatchResult {
-  /** Patched copy of bytes [0, bytes.length) of the file (everything up to the end of moov). */
+  /** Patched copy of bytes [0, bytes.length) of the file (up to the end of moov, or of the last repaired sidx). */
   bytes: Buffer;
   /** Duration derived from the sidx boxes, in seconds. */
   durationSec: number;
   /** Whether a mehd box was added. */
   mehd: boolean;
+  /** Whether a sidx box pointed to the wrong places and was corrected. */
+  indexRepaired: boolean;
 }
 
 interface Box {
@@ -50,8 +58,23 @@ function readU64(b: Buffer, off: number): number {
   return Number(b.readBigUInt64BE(off));
 }
 
-/** Seconds covered by a sidx box, or null if it is malformed or truncated. */
-function sidxInfo(b: Buffer, box: Box): { refId: number; seconds: number } | null {
+interface Sidx {
+  box: Box;
+  refId: number;
+  timescale: number;
+  /** Earliest presentation time, in seconds. */
+  start: number;
+  /** End of the last entry, in seconds. */
+  seconds: number;
+  /** Position of the first entry in the file. */
+  offset: number;
+  /** Where the entries start in the buffer (12 bytes each). */
+  refs: number;
+  count: number;
+}
+
+/** Reads a sidx box; null if it is malformed or truncated. */
+function readSidx(b: Buffer, box: Box): Sidx | null {
   if (box.start + box.size > b.length) return null;
   const end = box.start + box.size;
   const p = box.start + box.hdr;
@@ -61,15 +84,18 @@ function sidxInfo(b: Buffer, box: Box): { refId: number; seconds: number } | nul
   const timescale = b.readUInt32BE(p + 8);
   if (timescale === 0) return null;
   let ept: number;
+  let first: number;
   let q: number;
   if (version === 0) {
     if (p + 20 > end) return null;
     ept = b.readUInt32BE(p + 12);
-    q = p + 20; // skip first_offset (4)
+    first = b.readUInt32BE(p + 16);
+    q = p + 20;
   } else if (version === 1) {
     if (p + 28 > end) return null;
     ept = readU64(b, p + 12);
-    q = p + 28; // skip first_offset (8)
+    first = readU64(b, p + 20);
+    q = p + 28;
   } else {
     return null;
   }
@@ -78,11 +104,53 @@ function sidxInfo(b: Buffer, box: Box): { refId: number; seconds: number } | nul
   q += 4;
   if (q + count * 12 > end) return null;
   let total = 0;
-  for (let i = 0; i < count; i++) {
-    total += b.readUInt32BE(q + 4);
-    q += 12;
+  for (let i = 0; i < count; i++) total += b.readUInt32BE(q + i * 12 + 4);
+  return { box, refId, timescale, start: ept / timescale, seconds: (ept + total) / timescale, offset: end + first, refs: q, count };
+}
+
+/** Tracks don't cut their fragments at exactly the same time; further apart than this is another fragment. */
+const SAME_FRAGMENT_SEC = 5;
+
+/**
+ * Corrects in `b` every index that leaves out fragments listed in the most complete one. An index that
+ * can't be matched entry by entry stays as it is. Returns the end of the last corrected box, or 0.
+ */
+function repairSidx(b: Buffer, all: Sidx[]): number {
+  if (all.length < 2) return 0;
+  const full = all.reduce((x, y) => (y.count > x.count ? y : x));
+  const size = (s: Sidx, i: number) => b.readUInt32BE(s.refs + i * 12); // top bit set: points to another sidx
+  const dur = (s: Sidx, i: number) => b.readUInt32BE(s.refs + i * 12 + 4) / s.timescale;
+  let end = 0;
+  for (const s of all) {
+    if (s === full || s.count === 0 || s.count === full.count || s.offset !== full.offset) continue;
+    const sizes: number[] = [];
+    let t = s.start;
+    let ft = full.start;
+    let j = 0;
+    let ok = true;
+    for (let i = 0; i < s.count && ok; i++) {
+      const want = size(s, i);
+      let skipped = 0;
+      while (j < full.count && size(full, j) !== want) {
+        skipped += size(full, j);
+        ft += dur(full, j++);
+      }
+      // Nothing may be left out before the first entry: there is no entry to add it to
+      ok = j < full.count && want < 0x80000000 && Math.abs(ft - t) < SAME_FRAGMENT_SEC && (i > 0 || skipped === 0);
+      if (!ok) break;
+      if (skipped) sizes[i - 1] += skipped;
+      ok = i === 0 || sizes[i - 1] < 0x80000000;
+      sizes.push(want);
+      t += dur(s, i);
+      ft += dur(full, j++);
+    }
+    if (!ok) continue;
+    for (; j < full.count; j++) sizes[s.count - 1] += size(full, j);
+    if (sizes[s.count - 1] >= 0x80000000) continue;
+    sizes.forEach((v, i) => b.writeUInt32BE(v, s.refs + i * 12));
+    end = Math.max(end, s.box.start + s.box.size);
   }
-  return { refId, seconds: (ept + total) / timescale };
+  return end;
 }
 
 /**
@@ -100,18 +168,32 @@ export function patchMp4Header(head: Buffer): PatchResult | null {
 
 function patch(head: Buffer): PatchResult | null {
   let moov: Box | null = null;
-  const sidx: { refId: number; seconds: number }[] = [];
+  const sidx: Sidx[] = [];
   for (const box of boxes(head, 0, head.length)) {
     if (box.type === "moov") moov = box;
     else if (box.type === "sidx") {
-      const info = sidxInfo(head, box);
+      const info = readSidx(head, box);
       if (info) sidx.push(info);
     } else if (box.type === "moof" || box.type === "mdat") break;
   }
   if (!moov || moov.start + moov.size > head.length || sidx.length === 0) return null;
 
   const moovEnd = moov.start + moov.size;
-  const b = Buffer.from(head.subarray(0, moovEnd)); // copy; never mutate the caller's buffer
+  const all = Buffer.from(head.subarray(0, Math.max(moovEnd, ...sidx.map((s) => s.box.start + s.box.size)))); // copy; never mutate the caller's buffer
+  const repairedEnd = repairSidx(all, sidx);
+  const header = patchDuration(all.subarray(0, moovEnd), moov, sidx);
+  if (!header && !repairedEnd) return null;
+  return {
+    bytes: all.subarray(0, Math.max(moovEnd, repairedEnd)),
+    durationSec: header?.durationSec ?? Math.max(...sidx.map((s) => s.seconds)),
+    mehd: header?.mehd ?? false,
+    indexRepaired: repairedEnd > 0,
+  };
+}
+
+/** Writes the duration into the moov box, in place. null: nothing written. */
+function patchDuration(b: Buffer, moov: Box, sidx: Sidx[]): { durationSec: number; mehd: boolean } | null {
+  const moovEnd = b.length;
 
   const kids = new Map<string, Box[]>();
   for (const k of boxes(b, moov.start + moov.hdr, moovEnd)) {
@@ -192,5 +274,5 @@ function patch(head: Buffer): PatchResult | null {
       mehd = true;
     }
   }
-  return { bytes: b, durationSec: dur, mehd };
+  return { durationSec: dur, mehd };
 }

@@ -12,7 +12,7 @@
 //   resumed when the player catches up; old segments are deleted; idle processes are stopped.
 
 import { spawn, spawnSync, execFile, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { patchMp4Header } from "./mp4.js";
@@ -67,6 +67,20 @@ interface Job {
   killed: boolean;
   stopped: boolean;
   stderr: string;
+}
+
+interface MediaInfo {
+  duration: number | null;
+  /** Start of the file with its seek index corrected, when the file's own is wrong (see mp4.ts). */
+  head: Buffer | null;
+}
+
+/**
+ * ffmpeg input that reads `headFile` in place of the first `headSize` bytes of `file`. ffmpeg seeks by
+ * the file's own index, so with a wrong one it would decode nothing after the first gap.
+ */
+export function inputWithHead(file: string, size: number, headFile: string, headSize: number): string {
+  return `concat:${headFile}|subfile,,start,${headSize},end,${size},,:${file}`;
 }
 
 /** ffmpeg arguments for a process that writes segments start, start+1, ... of `file` into `dir`. */
@@ -135,7 +149,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export class Transcoder {
   private jobs = new Map<string, Job>();
-  private durations = new Lru<number | null>(256);
+  private infos = new Lru<MediaInfo>(64);
   private timer: NodeJS.Timeout;
   private seq = 0;
   private readonly o: Required<TranscoderOptions>;
@@ -160,18 +174,25 @@ export class Transcoder {
 
   /** Duration in seconds: from the MP4's sidx index (Ganymede files), else ffprobe. null if unknown. */
   async duration(media: MediaFile): Promise<number | null> {
+    return (await this.info(media)).duration;
+  }
+
+  private async info(media: MediaFile): Promise<MediaInfo> {
     const key = `${media.file}|${media.size}|${media.mtimeMs}`;
-    const hit = this.durations.get(key);
-    if (hit !== undefined) return hit;
-    let d: number | null = null;
+    const hit = this.infos.get(key);
+    if (hit) return hit;
+    const info: MediaInfo = { duration: null, head: null };
     try {
-      d = patchMp4Header(await readHead(media.file, media.size))?.durationSec ?? null;
+      const patched = patchMp4Header(await readHead(media.file, media.size));
+      info.duration = patched?.durationSec ?? null;
+      // A copy: the patched bytes may be a view of a bigger buffer. "|" separates concat's files
+      if (patched?.indexRepaired && !media.file.includes("|")) info.head = Buffer.from(patched.bytes);
     } catch {
-      d = null;
+      /* unreadable: ffprobe tells */
     }
-    if (!d) d = await this.probe(media.file);
-    if (d !== null) this.durations.set(key, d);
-    return d;
+    if (!info.duration) info.duration = await this.probe(media.file);
+    if (info.duration !== null) this.infos.set(key, info);
+    return info;
   }
 
   private probe(file: string): Promise<number | null> {
@@ -198,7 +219,7 @@ export class Transcoder {
    * null: no such segment. Throws when ffmpeg fails or takes longer than waitMs.
    */
   async segment(media: MediaFile, quality: Quality, n: number): Promise<string | null> {
-    const d = await this.duration(media);
+    const { duration: d, head } = await this.info(media);
     if (!d || n < 0 || n >= segmentCount(d)) return null;
     const key = `${media.file}|${quality}`;
     let job = this.jobs.get(key);
@@ -217,7 +238,7 @@ export class Transcoder {
         if (ready) return segPath(job.dir, n);
       }
     }
-    if (!job) job = this.startJob(key, media, quality, n);
+    if (!job) job = this.startJob(key, media, quality, n, head);
     return this.waitFor(job, n);
   }
 
@@ -227,14 +248,20 @@ export class Transcoder {
     if (job.stopped && job.highest < n + MAX_AHEAD) this.resume(job);
   }
 
-  private startJob(key: string, media: MediaFile, quality: Quality, start: number): Job {
+  private startJob(key: string, media: MediaFile, quality: Quality, start: number, head: Buffer | null): Job {
     while (this.jobs.size >= this.o.maxJobs) {
       const oldest = [...this.jobs.values()].sort((a, b) => a.lastUse - b.lastUse)[0];
       this.stop(oldest);
     }
     const dir = path.join(this.o.dir, `${Date.now().toString(36)}-${(this.seq++).toString(36)}`);
     mkdirSync(dir, { recursive: true });
-    const proc = spawn(this.o.ffmpeg, ffmpegArgs(quality, media.file, start, dir, this.o.preset), {
+    let input = media.file;
+    if (head) {
+      const headFile = path.join(dir, "head.mp4");
+      writeFileSync(headFile, head);
+      input = inputWithHead(media.file, media.size, headFile, head.length);
+    }
+    const proc = spawn(this.o.ffmpeg, ffmpegArgs(quality, input, start, dir, this.o.preset), {
       stdio: ["ignore", "ignore", "pipe"],
     });
     const job: Job = {

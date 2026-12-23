@@ -6,6 +6,7 @@ import path from "node:path";
 import { createApp } from "../src/app.js";
 import { openStore } from "../src/db.js";
 import { patchMp4Header } from "../src/mp4.js";
+import { readIndex, withBrokenIndex } from "./fixtures/brokenIndex.js";
 
 const TOKEN = "test-token";
 const auth = { Authorization: `Bearer ${TOKEN}` };
@@ -113,6 +114,37 @@ test("patchMp4Header: sets durations but no mehd when udta does not follow mvex"
   assert.equal(r.bytes.length, moovEnd);
 });
 
+const isFragment = (b: Buffer, at: number) => b.toString("latin1", at + 4, at + 8) === "moof";
+
+test("patchMp4Header: repairs an index that leaves out a fragment", () => {
+  const last = readIndex(original)[0].positions.length - 1;
+  assert.ok(last >= 3);
+  for (const drop of [1, 2, last]) {
+    const broken = withBrokenIndex(original, drop);
+    assert.equal(readIndex(broken)[0].positions.every((p) => isFragment(broken, p)), drop === last);
+    const r = patchMp4Header(broken)!;
+    assert.ok(r.indexRepaired && r.mehd);
+    const fixed = Buffer.concat([r.bytes, broken.subarray(r.bytes.length)]);
+    assert.equal(fixed.length, original.length);
+    const [video, audio] = readIndex(fixed);
+    assert.deepEqual(video.positions, audio.positions.filter((_, i) => i !== drop));
+    assert.ok(video.positions.every((p) => isFragment(fixed, p)));
+    assert.ok(Math.abs(r.durationSec - 12) < 0.2);
+    // Nothing left to do the second time
+    assert.equal(patchMp4Header(fixed), null);
+  }
+});
+
+test("patchMp4Header: a right index, or one it can't match, stays as it is", () => {
+  assert.equal(patchMp4Header(original)!.indexRepaired, false);
+  const first = withBrokenIndex(original, 0); // no entry before the gap to add it to
+  assert.equal(patchMp4Header(first)!.indexRepaired, false);
+  const odd = withBrokenIndex(original, 2);
+  const { refs } = readIndex(odd)[0];
+  odd.writeUInt32BE(odd.readUInt32BE(refs + 12) + 1, refs + 12); // a size that no fragment has
+  assert.equal(patchMp4Header(odd)!.indexRepaired, false);
+});
+
 // ---- route ----
 
 const body = async (r: Response) => Buffer.from(await r.arrayBuffer());
@@ -121,6 +153,16 @@ const patchedFull = (() => {
   const r = patchMp4Header(original)!;
   return Buffer.concat([r.bytes, original.subarray(r.bytes.length)]);
 })();
+
+test("media: serves the repaired index", async () => {
+  const broken = withBrokenIndex(original, 2);
+  writeFileSync(path.join(mediaRoot, "chan", "broken.mp4"), broken);
+  const got = await body(await mk()(`${P}chan/broken.mp4`));
+  assert.equal(got.length, broken.length);
+  for (const t of readIndex(got)) assert.ok(t.positions.every((p) => isFragment(got, p)));
+  const firstFragment = readIndex(original)[0].positions[0];
+  assert.ok(got.subarray(firstFragment).equals(original.subarray(firstFragment)));
+});
 
 test("media: needs token", async () => {
   const app = createApp(openStore(":memory:"), TOKEN, () => {}, { mediaRoot });
