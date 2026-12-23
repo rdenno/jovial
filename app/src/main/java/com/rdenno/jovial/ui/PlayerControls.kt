@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,11 +51,16 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import com.rdenno.jovial.network.SkipSegment
 import kotlinx.coroutines.delay
 
 private val Accent = Color(0xFF9146FF)
 private const val SEEK_STEP_MS = 10_000L
 private const val AUTO_HIDE_MS = 3_000L
+// The skip prompt stays this long after a section starts, then only shows along with the controls
+private const val SKIP_PROMPT_MS = 12_000L
+// Not worth offering for the last few seconds of a section
+private const val SKIP_MIN_LEFT_MS = 4_000L
 
 /** Bare video output; all controls are drawn in Compose by [PlayerControlsOverlay]. */
 @Composable
@@ -95,6 +102,8 @@ fun PlayerControlsOverlay(
     errorDetail: String? = null,
     // An automatic retry is about to run: don't flash the error in the meantime
     hideError: Boolean = false,
+    // Silent / idle sections: a prompt offers to skip the one playing
+    skipSegments: List<SkipSegment> = emptyList(),
     topBar: @Composable RowScope.() -> Unit = {}
 ) {
     var playWhenReady by remember(player) { mutableStateOf(player.playWhenReady) }
@@ -348,6 +357,7 @@ fun PlayerControlsOverlay(
                         positionMs = shownMs,
                         bufferedMs = bufferedMs,
                         durationMs = durationMs,
+                        skipSegments = skipSegments,
                         onScrub = { scrubMs = it },
                         onScrubFinished = { target ->
                             player.seekTo(target)
@@ -355,6 +365,55 @@ fun PlayerControlsOverlay(
                             scrubMs = null
                             interactions++
                         }
+                    )
+                }
+            }
+        }
+
+        // Inside a silent / idle section: offer to jump to its end
+        val skipSegment = skipSegments.firstOrNull {
+            positionMs >= it.startMs && positionMs < it.endMs - SKIP_MIN_LEFT_MS
+        }
+        // Keyed on the section, so leaving it and coming back offers it again
+        var skipDismissed by remember(skipSegment) { mutableStateOf(false) }
+        var skipFresh by remember(skipSegment) { mutableStateOf(true) }
+        LaunchedEffect(skipSegment) {
+            delay(SKIP_PROMPT_MS)
+            skipFresh = false
+        }
+        if (skipSegment != null && !skipDismissed && scrubMs == null && playerError == null && (skipFresh || visible)) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    // Above the time, fullscreen button and seek bar
+                    .padding(end = 12.dp, bottom = 76.dp)
+                    .background(Color.Black.copy(alpha = 0.8f), RoundedCornerShape(10.dp)),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = {
+                        player.seekTo(skipSegment.endMs)
+                        positionMs = skipSegment.endMs
+                        interactions++
+                    }
+                ) {
+                    Icon(Icons.Rounded.SkipNext, contentDescription = null, tint = Accent, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (skipSegment.silent) "Skip silence" else "Skip idle part",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("to ${formatTime(skipSegment.endMs)}", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+                }
+                IconButton(onClick = { skipDismissed = true }, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = "Dismiss",
+                        tint = Color.White.copy(alpha = 0.6f),
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -427,6 +486,7 @@ private fun SeekBar(
     positionMs: Long,
     bufferedMs: Long,
     durationMs: Long,
+    skipSegments: List<SkipSegment>,
     onScrub: (Long) -> Unit,
     onScrubFinished: (Long) -> Unit,
     modifier: Modifier = Modifier
@@ -485,6 +545,12 @@ private fun SeekBar(
                 )
                 val playedWidth = trackWidth * fraction(positionMs)
                 drawRoundRect(Accent, Offset(inset, top), Size(playedWidth, trackPx), radius)
+                // Dim the sections that can be skipped
+                skipSegments.forEach { segment ->
+                    val from = trackWidth * fraction(segment.startMs)
+                    val to = trackWidth * fraction(segment.endMs)
+                    drawRect(Color.Black.copy(alpha = 0.55f), Offset(inset + from, top), Size(to - from, trackPx))
+                }
                 drawCircle(Accent, thumbRadius.toPx(), Offset(inset + playedWidth, size.height / 2))
             }
     )

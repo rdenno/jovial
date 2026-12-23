@@ -46,6 +46,8 @@ export interface Capabilities {
   youtube: boolean
   /** The server may delete YouTube videos from disk. */
   youtubeDelete: boolean
+  /** The server finds silent / idle sections to skip. */
+  skips: boolean
 }
 
 export async function fetchCapabilities(signal?: AbortSignal): Promise<Capabilities> {
@@ -58,6 +60,7 @@ export async function fetchCapabilities(signal?: AbortSignal): Promise<Capabilit
     qualities,
     youtube: body.youtube === true,
     youtubeDelete: body.youtubeDelete === true,
+    skips: body.skips === true,
   }
 }
 

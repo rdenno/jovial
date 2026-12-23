@@ -19,6 +19,7 @@ import { clsx } from 'clsx'
 import type { Quality } from '../api/ganymede'
 import { formatDuration } from '../lib/format'
 import type { ChatSettings } from '../lib/storage'
+import type { SkipSegment } from '../api/skips'
 import { SeekBar, type SpriteInfo } from './SeekBar'
 
 interface VideoState {
@@ -71,6 +72,7 @@ interface Props {
   /** YouTube player: no chat buttons. */
   hideChat?: boolean
   chapters?: { start: number; title: string }[]
+  skips?: SkipSegment[]
 }
 
 type Menu = null | 'speed' | 'chat' | 'quality'
@@ -94,6 +96,7 @@ export function PlayerControls({
   onQuality,
   hideChat,
   chapters,
+  skips,
 }: Props) {
   const [s, setS] = useState<VideoState>({ paused: true, current: 0, duration: 0, buffered: 0, volume: 1, muted: false, rate: 1 })
   const [menu, setMenuState] = useState<Menu>(null)
@@ -132,6 +135,7 @@ export function PlayerControls({
         buffered={s.buffered}
         sprites={sprites}
         chapters={chapters}
+        skips={skips}
         onSeek={(t) => {
           const el = v()
           if (el) el.currentTime = t

@@ -4,8 +4,10 @@ import { ArrowLeft, ChevronDown, ChevronUp, Headphones, Loader2, TriangleAlert, 
 import { clsx } from 'clsx'
 import type { Quality } from '../api/ganymede'
 import { useCapabilities, useYoutubeVideo } from '../api/hooks'
-import { youtubeHlsUrl, youtubeMediaUrl, youtubeThumbUrl } from '../api/youtube'
+import { useSkips } from '../api/skips'
+import { youtubeHlsUrl, youtubeMediaUrl, youtubeThumbUrl, ytKey } from '../api/youtube'
 import { PlayerControls } from '../components/PlayerControls'
+import { SkipPrompt } from '../components/SkipPrompt'
 import { SyncIndicator } from '../components/SyncIndicator'
 import { YoutubeMenu } from '../components/VodMenu'
 import { formatDate, formatDuration } from '../lib/format'
@@ -64,6 +66,7 @@ export default function YoutubePlayerScreen() {
   const video = videoQuery.data
   const src = video ? youtubeMediaUrl(video) : ''
   const ready = !!video && !!src
+  const skips = useSkips(videoId && ytKey(videoId))
 
   // Quality: the original file (normal MP4, played directly) or a lower-quality HLS transcode.
   const caps = useCapabilities()
@@ -354,6 +357,8 @@ export default function YoutubePlayerScreen() {
           </div>
         )}
 
+        <SkipPrompt videoRef={videoRef} ready={ready} segments={skips} controlsVisible={controlsVisible} />
+
         <PlayerControls
           videoRef={videoRef}
           ready={ready}
@@ -363,6 +368,7 @@ export default function YoutubePlayerScreen() {
           onChat={NOOP}
           hideChat
           chapters={chapters}
+          skips={skips}
           isFullscreen={isFullscreen}
           onToggleFullscreen={toggleFullscreen}
           visible={controlsVisible}
