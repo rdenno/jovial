@@ -4,12 +4,15 @@ import android.net.Uri
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "JovialSync"
@@ -268,7 +271,16 @@ class SyncApi(baseUrl: String, private val token: String) {
                 .readTimeout(20, TimeUnit.SECONDS)
                 .build()
             val req = request(path).delete().build()
-            deleteClient.newCall(req).execute().use { resp ->
+            val response = try {
+                deleteClient.newCall(req).execute()
+            } catch (e: IOException) {
+                // The server may have deleted the video and only its reply got lost. Asking again settles it:
+                // a video that is already gone gives 404. Not over the old connection, which may be dead.
+                Log.w(TAG, "Sync delete: no reply (${e.javaClass.simpleName}), asking again")
+                ensureActive()
+                deleteClient.newBuilder().connectionPool(ConnectionPool()).build().newCall(req).execute()
+            }
+            response.use { resp ->
                 val body = resp.body?.string().orEmpty()
                 val errorCode = runCatching { JSONObject(body).optString("error", "") }.getOrDefault("")
                 // Newer servers explain failures (e.g. no permission to delete in the YouTube folder)
