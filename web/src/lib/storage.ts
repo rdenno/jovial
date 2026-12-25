@@ -38,12 +38,15 @@ export function usePersistedState<T extends object>(key: string, defaults: T) {
 export interface ChatSettings {
   mode: 'side' | 'overlay' | 'hidden'
   side: 'left' | 'right'
-  /** chat width, percent of the player (18-45) */
+  /** chat width, percent of the player (CHAT_WIDTH_MIN - CHAT_WIDTH_MAX) */
   widthPct: number
   fontPx: number
   /** overlay background opacity 0.1 - 0.9 */
   opacity: number
 }
+
+export const CHAT_WIDTH_MIN = 12
+export const CHAT_WIDTH_MAX = 60
 
 export const CHAT_DEFAULTS: ChatSettings = { mode: 'side', side: 'right', widthPct: 28, fontPx: 14, opacity: 0.55 }
 

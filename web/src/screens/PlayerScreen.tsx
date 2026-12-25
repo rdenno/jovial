@@ -191,6 +191,8 @@ export default function PlayerScreen() {
     else (videoRef.current as FsVideo | null)?.webkitEnterFullscreen?.() // iPhone Safari: video only
   }, [])
 
+  const setChatWidth = useCallback((widthPct: number) => patchChat({ widthPct }), [patchChat])
+
   const cycleChat = useCallback(() => {
     patchChat({ mode: chat.mode === 'side' ? 'overlay' : chat.mode === 'overlay' ? 'hidden' : 'side' })
   }, [chat.mode, patchChat])
@@ -352,7 +354,8 @@ export default function PlayerScreen() {
               catalog={catalog}
               fontPx={chat.fontPx}
               opacity={chat.opacity}
-              className={clsx('absolute bottom-14 top-0 z-10', chat.side === 'left' ? 'left-0' : 'right-0')}
+              className={clsx('bottom-14 top-0 z-10', chat.side === 'left' ? 'left-0' : 'right-0')}
+              resize={{ side: chat.side, widthPct: chat.widthPct, minPx: 200, onWidth: setChatWidth }}
               style={{ width: `${chat.widthPct}%`, minWidth: 200 }}
             />
           )}
@@ -427,6 +430,7 @@ export default function PlayerScreen() {
               stacked ? 'h-[45dvh] w-full border-t' : chat.side === 'left' ? 'border-r' : 'border-l',
               stacked && isFullscreen && 'h-auto flex-1',
             )}
+            resize={stacked ? undefined : { side: chat.side, widthPct: chat.widthPct, minPx: 240, onWidth: setChatWidth }}
             style={stacked ? undefined : { width: `${chat.widthPct}%`, minWidth: 240, flex: 'none' }}
           />
         )}

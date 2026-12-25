@@ -18,7 +18,7 @@ import {
 import { clsx } from 'clsx'
 import type { Quality } from '../api/ganymede'
 import { formatDuration } from '../lib/format'
-import type { ChatSettings } from '../lib/storage'
+import { CHAT_WIDTH_MAX, CHAT_WIDTH_MIN, type ChatSettings } from '../lib/storage'
 import type { SkipSegment } from '../api/skips'
 import { SeekBar, type SpriteInfo } from './SeekBar'
 
@@ -280,7 +280,7 @@ export function PlayerControls({
                   <span>Chat on the {chat.side}</span>
                   <ArrowLeftRight className="size-4" />
                 </button>
-                <Slider label="Width" value={chat.widthPct} min={18} max={45} step={1} fmt={(n) => `${n}%`} onChange={(n) => onChat({ widthPct: n })} />
+                <Slider label="Width" value={Math.round(chat.widthPct)} min={CHAT_WIDTH_MIN} max={CHAT_WIDTH_MAX} step={1} fmt={(n) => `${n}%`} onChange={(n) => onChat({ widthPct: n })} />
                 <Slider label="Font size" value={chat.fontPx} min={10} max={24} step={1} fmt={(n) => `${n}px`} onChange={(n) => onChat({ fontPx: n })} />
                 <Slider
                   label="Overlay opacity"

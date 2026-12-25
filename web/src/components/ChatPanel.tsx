@@ -3,6 +3,7 @@ import { ArrowDown } from 'lucide-react'
 import { clsx } from 'clsx'
 import type { ChatComment } from '../api/types'
 import { buildParts, readableColor, type Catalog } from '../lib/emotes'
+import { ChatResizeHandle } from './ChatResizeHandle'
 
 const ChatLine = memo(function ChatLine({ c, catalog }: { c: ChatComment; catalog: Catalog }) {
   const parts = useMemo(() => buildParts(c.message, catalog), [c.message, catalog])
@@ -37,11 +38,13 @@ interface Props {
   fontPx: number
   variant: 'side' | 'overlay'
   opacity: number
+  /** Set to let the edge facing the video be dragged. */
+  resize?: { side: 'left' | 'right'; widthPct: number; minPx: number; onWidth: (pct: number) => void }
   className?: string
   style?: React.CSSProperties
 }
 
-export function ChatPanel({ messages, catalog, fontPx, variant, opacity, className, style }: Props) {
+export function ChatPanel({ messages, catalog, fontPx, variant, opacity, resize, className, style }: Props) {
   const scroller = useRef<HTMLDivElement>(null)
   const [stuck, setStuck] = useState(true)
   const overlay = variant === 'overlay'
@@ -53,9 +56,10 @@ export function ChatPanel({ messages, catalog, fontPx, variant, opacity, classNa
 
   return (
     <div
-      className={clsx('relative flex min-h-0 flex-col', overlay ? 'pointer-events-none' : 'border-line bg-surface', className)}
+      className={clsx('flex min-h-0 flex-col', overlay ? 'pointer-events-none absolute' : 'relative border-line bg-surface', className)}
       style={{ ...style, ...(overlay ? { background: `rgba(0,0,0,${opacity})` } : null), fontSize: fontPx }}
     >
+      {resize && <ChatResizeHandle {...resize} scrolls={!overlay} />}
       <div
         ref={scroller}
         onScroll={(e) => {
